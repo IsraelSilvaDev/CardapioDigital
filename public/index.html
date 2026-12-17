@@ -1,0 +1,139 @@
+<!doctype html>
+<html lang="pt-BR">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <title>Cardápio Digital NFC</title>
+    <link rel="stylesheet" href="/styles/tokens.css" />
+    <link rel="stylesheet" href="/styles/customer.css" />
+  </head>
+  <body class="customer-body">
+    <div class="app-shell">
+      <header class="hero-header">
+        <div class="hero-top-row">
+          <button type="button" id="tableBadgeBtn" class="nfc-pill" aria-label="Selecionar mesa">
+            <span class="nfc-dot"></span>
+            <span id="tableBadgeLabel">Selecionar Mesa • NFC</span>
+          </button>
+          <button type="button" id="myOrdersBtn" class="orders-pill secondary">
+            <span>Pedidos</span>
+            <span id="myOrdersCount">0</span>
+          </button>
+        </div>
+
+        <div class="hero-brand">
+          <h1 id="restaurantName">Bistrô da Praça</h1>
+          <p id="restaurantTagline">Cozinha artesanal • Pedido direto da mesa via NFC</p>
+          <div id="openStatusBanner" class="status-banner">Aberto para pedidos na mesa</div>
+        </div>
+
+        <div class="hero-service-bar">
+          <button type="button" id="callWaiterBtn" class="hero-action-btn">
+            <span>🔔</span>
+            <span>Chamar Garçom</span>
+          </button>
+          <button type="button" id="openTabBtn" class="hero-action-btn">
+            <span>🧾</span>
+            <span id="openTabLabel">Comanda &amp; Conta</span>
+          </button>
+        </div>
+      </header>
+
+      <div class="sticky-controls">
+        <div class="search-box">
+          <span aria-hidden="true">🔍</span>
+          <input
+            type="search"
+            id="searchInput"
+            placeholder="Buscar prato, ingrediente ou bebida..."
+            autocomplete="off"
+          />
+          <button type="button" id="clearSearchBtn" class="clear-search" hidden aria-label="Limpar busca">✕</button>
+        </div>
+
+        <nav id="categoryTabs" class="chip-strip" aria-label="Categorias do cardápio"></nav>
+        <div id="filterChips" class="filter-strip" aria-label="Filtros rápidos"></div>
+      </div>
+
+      <main id="menuContainer" class="menu-content">
+        <div class="empty-state">Carregando cardápio...</div>
+      </main>
+
+      <footer class="app-footer">
+        Cardápio Interativo NFC • <a href="/painel">Acessar Painel da Cozinha &amp; Tags NFC</a>
+      </footer>
+    </div>
+
+    <!-- Floating Cart Bar -->
+    <div id="cartBarWrap" class="cart-bar-wrap" hidden>
+      <button type="button" id="openCartBtn" class="cart-bar">
+        <span class="cart-bar-left">
+          <span class="cart-badge" id="cartBarCount">0</span>
+          <span>Ver meu pedido</span>
+        </span>
+        <span id="cartBarTotal">R$ 0,00</span>
+      </button>
+    </div>
+
+    <!-- Item Detail Sheet -->
+    <div id="itemModal" class="sheet-backdrop" hidden role="dialog" aria-modal="true" aria-labelledby="itemModalTitle">
+      <div class="sheet-panel">
+        <div class="sheet-header">
+          <h2 id="itemModalTitle">Detalhes do item</h2>
+          <button type="button" class="close-btn" data-close-modal="itemModal" aria-label="Fechar detalhes">✕</button>
+        </div>
+        <div id="itemModalBody" class="sheet-scroll"></div>
+        <div id="itemModalFooter" class="sheet-footer"></div>
+      </div>
+    </div>
+
+    <!-- Cart & Checkout Sheet -->
+    <div id="cartModal" class="sheet-backdrop" hidden role="dialog" aria-modal="true" aria-labelledby="cartModalTitle">
+      <div class="sheet-panel">
+        <div class="sheet-header">
+          <h2 id="cartModalTitle">Seu Pedido</h2>
+          <button type="button" class="close-btn" data-close-modal="cartModal" aria-label="Fechar pedido">✕</button>
+        </div>
+        <div id="cartModalBody" class="sheet-scroll"></div>
+        <div id="cartModalFooter" class="sheet-footer"></div>
+      </div>
+    </div>
+
+    <!-- My Orders Live Tracker Sheet -->
+    <div id="ordersModal" class="sheet-backdrop" hidden role="dialog" aria-modal="true" aria-labelledby="ordersModalTitle">
+      <div class="sheet-panel">
+        <div class="sheet-header">
+          <h2 id="ordersModalTitle">Acompanhar Pedidos</h2>
+          <button type="button" class="close-btn" data-close-modal="ordersModal" aria-label="Fechar acompanhamento">✕</button>
+        </div>
+        <div id="ordersModalBody" class="sheet-scroll"></div>
+      </div>
+    </div>
+
+    <!-- Table Picker Sheet -->
+    <div id="tableModal" class="sheet-backdrop" hidden role="dialog" aria-modal="true" aria-labelledby="tableModalTitle">
+      <div class="sheet-panel">
+        <div class="sheet-header">
+          <h2 id="tableModalTitle">Identificação da Mesa (NFC)</h2>
+          <button type="button" class="close-btn" data-close-modal="tableModal" aria-label="Fechar seleção">✕</button>
+        </div>
+        <div id="tableModalBody" class="sheet-scroll"></div>
+      </div>
+    </div>
+
+    <!-- Waiter / Service Call Sheet -->
+    <div id="serviceCallModal" class="sheet-backdrop" hidden role="dialog" aria-modal="true" aria-labelledby="serviceCallTitle">
+      <div class="sheet-panel">
+        <div class="sheet-header">
+          <h2 id="serviceCallTitle">Atendimento na Mesa</h2>
+          <button type="button" class="close-btn" data-close-modal="serviceCallModal" aria-label="Fechar atendimento">✕</button>
+        </div>
+        <div id="serviceCallBody" class="sheet-scroll"></div>
+      </div>
+    </div>
+
+    <div id="toast" class="toast" hidden role="status"></div>
+
+    <script type="module" src="/js/customer.js"></script>
+  </body>
+</html>

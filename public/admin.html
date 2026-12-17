@@ -1,0 +1,242 @@
+<!doctype html>
+<html lang="pt-BR">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <title>Painel da Cozinha &amp; Tags NFC</title>
+    <link rel="stylesheet" href="/styles/tokens.css" />
+    <link rel="stylesheet" href="/styles/admin.css" />
+  </head>
+  <body class="admin-body">
+    <header class="admin-header">
+      <div class="admin-brand">
+        <h1 id="adminRestaurantTitle">Painel • Bistrô da Praça</h1>
+        <p>Pedidos ao vivo, gerenciamento do cardápio e gravação de tags NFC</p>
+      </div>
+      <div class="admin-header-actions">
+        <div class="live-pill">
+          <span id="liveDot" class="live-dot"></span>
+          <span id="liveLabel">Conectado</span>
+        </div>
+        <button type="button" id="soundToggleBtn" class="ghost-btn">🔔 Som: Ligado</button>
+        <a href="/?mesa=01" target="_blank" rel="noopener" class="ghost-btn">📱 Ver Cardápio (Mesa 01)</a>
+      </div>
+    </header>
+
+    <nav class="admin-nav" aria-label="Abas do painel">
+      <button type="button" class="admin-tab active" data-tab="orders">🧾 Pedidos (Cozinha)</button>
+      <button type="button" class="admin-tab" data-tab="tables">🪑 Mesas &amp; Comandas <span id="tablesAlertCount" class="tab-badge" hidden>0</span></button>
+      <button type="button" class="admin-tab" data-tab="menu">🍽️ Cardápio</button>
+      <button type="button" class="admin-tab" data-tab="nfc">📶 Tags NFC &amp; QR</button>
+      <button type="button" class="admin-tab" data-tab="metrics">📊 Desempenho</button>
+      <button type="button" class="admin-tab" data-tab="settings">⚙️ Configurações</button>
+    </nav>
+
+    <main class="admin-main">
+      <!-- Live Service Alerts Banner (Waiter Calls & Bill Requests) -->
+      <div id="serviceAlertsBar" class="alerts-bar" hidden></div>
+
+      <!-- Tab: Pedidos -->
+      <section id="tab-orders">
+        <div class="panel-toolbar">
+          <div id="orderStatusFilters" class="filter-pills"></div>
+          <button type="button" id="refreshOrdersBtn" class="outline-btn">↻ Atualizar</button>
+        </div>
+        <div id="ordersGrid" class="orders-grid"></div>
+      </section>
+
+      <!-- Tab: Mesas & Comandas -->
+      <section id="tab-tables" hidden>
+        <div class="panel-toolbar">
+          <div>
+            <h2 style="margin:0; font-size:1.08rem;">Comandas Ativas &amp; Fechamento de Conta</h2>
+            <p style="margin:2px 0 0; font-size:0.84rem; color:var(--text-secondary);">Acompanhe o consumo acumulado de cada mesa e finalize o atendimento quando o cliente pagar.</p>
+          </div>
+          <button type="button" id="refreshTablesBtn" class="outline-btn">↻ Atualizar Mesas</button>
+        </div>
+        <div id="tablesOverviewGrid" class="orders-grid"></div>
+      </section>
+
+      <!-- Tab: Cardápio -->
+      <section id="tab-menu" hidden>
+        <div class="panel-toolbar">
+          <div id="menuCategoryFilters" class="filter-pills"></div>
+          <div style="display:flex; gap:8px; flex-wrap:wrap;">
+            <button type="button" id="newCategoryBtn" class="outline-btn">+ Nova Categoria</button>
+            <button type="button" id="newItemBtn" class="accent-btn">+ Novo Prato</button>
+          </div>
+        </div>
+        <div id="menuAdminList" class="menu-admin-list"></div>
+      </section>
+
+      <!-- Tab: Tags NFC -->
+      <section id="tab-nfc" hidden>
+        <div id="nfcCompatBanner" class="nfc-compat-banner"></div>
+
+        <div class="card-panel">
+          <h2 style="margin-top:0; font-size:1.05rem;">Configurar Endereço Base &amp; Nova Mesa</h2>
+          <div class="form-grid">
+            <div class="form-field">
+              <label for="nfcBaseUrlInput">URL base do cardápio (gravada na tag NFC)</label>
+              <input type="url" id="nfcBaseUrlInput" placeholder="https://cardapio.seudominio.com.br" />
+            </div>
+            <div class="form-field">
+              <label for="newTableCodeInput">Código da Mesa / Ponto</label>
+              <input type="text" id="newTableCodeInput" placeholder="Ex: 06, VIP1, BALCAO" maxlength="24" />
+            </div>
+            <div class="form-field">
+              <label for="newTableLabelInput">Nome exibido</label>
+              <input type="text" id="newTableLabelInput" placeholder="Ex: Mesa 06 - Jardim" maxlength="60" />
+            </div>
+          </div>
+          <div style="margin-top:12px; display:flex; justify-content:space-between; flex-wrap:wrap; gap:8px;">
+            <button type="button" id="printNfcTentsBtn" class="outline-btn">🖨️ Imprimir Plaquinhas (NFC + QR)</button>
+            <button type="button" id="addTableBtn" class="accent-btn">+ Adicionar Mesa / Tag</button>
+          </div>
+        </div>
+
+        <div id="nfcTablesGrid" class="nfc-tables-grid"></div>
+      </section>
+
+      <!-- Tab: Desempenho & Avaliações -->
+      <section id="tab-metrics" hidden>
+        <div id="metricsKpiGrid" class="kpi-grid"></div>
+        <div class="card-panel">
+          <h2 style="margin-top:0; font-size:1.05rem;">⭐ Últimas Avaliações dos Clientes</h2>
+          <div id="recentFeedbackList"></div>
+        </div>
+      </section>
+
+      <!-- Tab: Configurações -->
+      <section id="tab-settings" hidden>
+        <form id="settingsForm" class="card-panel">
+          <h2 style="margin-top:0; font-size:1.05rem;">Dados do Estabelecimento &amp; Fluxo de Pedidos</h2>
+          <div class="form-grid">
+            <div class="form-field">
+              <label for="setRestaurantName">Nome do estabelecimento</label>
+              <input type="text" id="setRestaurantName" required />
+            </div>
+            <div class="form-field">
+              <label for="setTagline">Subtítulo / Mensagem de boas-vindas</label>
+              <input type="text" id="setTagline" />
+            </div>
+            <div class="form-field">
+              <label for="setWhatsapp">WhatsApp para pedidos (com DDI e DDD, ex: 5511999999999)</label>
+              <input type="text" id="setWhatsapp" placeholder="5511999999999" />
+            </div>
+            <div class="form-field">
+              <label for="setServiceFee">Taxa de serviço opcional (%)</label>
+              <input type="number" id="setServiceFee" min="0" max="30" step="1" />
+            </div>
+            <div class="form-field">
+              <label for="setOrderMode">Modo de recebimento</label>
+              <select id="setOrderMode">
+                <option value="both">Painel da Cozinha + WhatsApp</option>
+                <option value="kitchen">Somente Painel da Cozinha</option>
+                <option value="whatsapp">Somente WhatsApp</option>
+              </select>
+            </div>
+            <div class="form-field">
+              <label for="setIsOpen">Status de atendimento</label>
+              <select id="setIsOpen">
+                <option value="true">Aberto — Aceitando pedidos</option>
+                <option value="false">Pausado — Cardápio apenas leitura</option>
+              </select>
+            </div>
+          </div>
+          <div style="margin-top:16px; display:flex; justify-content:flex-end;">
+            <button type="submit" class="accent-btn">Salvar Configurações</button>
+          </div>
+        </form>
+      </section>
+    </main>
+
+    <!-- Modal de Item -->
+    <div id="itemFormModal" class="admin-modal-backdrop" hidden>
+      <div class="admin-modal-card">
+        <div class="admin-modal-head">
+          <h2 id="itemFormTitle">Novo Prato</h2>
+          <button type="button" id="closeItemFormBtn" class="outline-btn" style="padding:4px 10px;">✕</button>
+        </div>
+        <form id="itemForm" class="admin-modal-body">
+          <input type="hidden" id="itemIdField" />
+          <div class="form-grid">
+            <div class="form-field">
+              <label for="itemNameField">Nome do prato *</label>
+              <input type="text" id="itemNameField" required />
+            </div>
+            <div class="form-field">
+              <label for="itemCategoryField">Categoria *</label>
+              <select id="itemCategoryField" required></select>
+            </div>
+            <div class="form-field">
+              <label for="itemPriceField">Preço (R$) *</label>
+              <input type="number" id="itemPriceField" step="0.01" min="0" required />
+            </div>
+            <div class="form-field">
+              <label for="itemPrepField">Tempo de preparo (min)</label>
+              <input type="number" id="itemPrepField" min="1" max="180" value="15" />
+            </div>
+            <div class="form-field">
+              <label for="itemArtField">Ilustração padrão</label>
+              <select id="itemArtField"></select>
+            </div>
+            <div class="form-field">
+              <label for="itemImageUrlField">URL de foto (opcional)</label>
+              <input type="url" id="itemImageUrlField" placeholder="https://..." />
+            </div>
+            <div class="form-field">
+              <label for="itemServesField">Rendimento / Porção (opcional)</label>
+              <input type="text" id="itemServesField" placeholder="Ex: Individual, Serve 2 pessoas" />
+            </div>
+          </div>
+          <div class="form-field">
+            <label for="itemDescField">Descrição detalhada</label>
+            <textarea id="itemDescField" rows="2"></textarea>
+          </div>
+          <div class="form-field">
+            <label for="itemIngredientsField">Ingredientes</label>
+            <input type="text" id="itemIngredientsField" placeholder="Ex: pão brioche, blend bovino, queijo cheddar..." />
+          </div>
+          <div class="form-field">
+            <label for="itemAllergensField">Alergênicos</label>
+            <input type="text" id="itemAllergensField" placeholder="Ex: Contém glúten e lactose." />
+          </div>
+          <div class="form-grid">
+            <div class="form-field">
+              <label for="itemTagsField">Selos (separados por vírgula)</label>
+              <input type="text" id="itemTagsField" placeholder="Mais Pedido, Vegetariano, Sem Glúten" />
+            </div>
+            <div class="form-field">
+              <label for="itemQuickNotesField">Sugestões rápidas de observação (vírgula)</label>
+              <input type="text" id="itemQuickNotesField" placeholder="Sem cebola, Molho à parte, Bem passado" />
+            </div>
+          </div>
+          <div class="form-field">
+            <div style="display:flex; justify-content:space-between; align-items:center;">
+              <label>Opções &amp; Adicionais (Modificadores)</label>
+              <button type="button" id="addModifierGroupBtn" class="outline-btn" style="padding:4px 10px; font-size:0.78rem;">+ Grupo de Opções</button>
+            </div>
+            <div id="modifierGroupsEditor" style="display:grid; gap:8px; margin-top:6px;"></div>
+          </div>
+          <div style="display:flex; gap:16px; flex-wrap:wrap;">
+            <label style="display:flex; align-items:center; gap:6px; font-weight:700; font-size:0.86rem;">
+              <input type="checkbox" id="itemFeaturedField" /> Destaque na capa
+            </label>
+            <label style="display:flex; align-items:center; gap:6px; font-weight:700; font-size:0.86rem;">
+              <input type="checkbox" id="itemAvailableField" checked /> Disponível para pedidos
+            </label>
+          </div>
+        </form>
+        <div class="admin-modal-foot">
+          <button type="button" id="cancelItemFormBtn" class="outline-btn">Cancelar</button>
+          <button type="submit" form="itemForm" class="accent-btn">Salvar Prato</button>
+        </div>
+      </div>
+    </div>
+
+    <div id="adminToast" class="toast" hidden role="status"></div>
+
+    <script type="module" src="/js/admin.js"></script>
+  </body>
+</html>
