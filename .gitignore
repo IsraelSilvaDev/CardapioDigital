@@ -1,0 +1,19 @@
+# Dependências
+node_modules/
+
+# Banco SQLite gerado em tempo de execução
+data/*.db
+data/*.db-wal
+data/*.db-shm
+
+# Variáveis de ambiente e segredos
+.env
+.env.*
+!.env.example
+
+# Logs e arquivos temporários
+*.log
+.DS_Store
+Thumbs.db
+coverage/
+tmp/
