@@ -141,30 +141,16 @@ describe('Homologação — Assets, Segurança, Persistência e Concorrência', 
     assert.equal(metrics.feedback_count, 1);
   });
 
-  it('delivers menu:updated SSE events to table-scoped clients and handles concurrent orders', async () => {
-    const controller = new AbortController();
-    const sseRes = await fetch(`${baseUrl}/api/events?table=05`, { signal: controller.signal });
-    const reader = sseRes.body.getReader();
-    const decoder = new TextDecoder();
-    let buffer = '';
-
-    const c1 = await reader.read();
-    buffer += decoder.decode(c1.value, { stream: true });
-    assert.match(buffer, /event: connected/);
-
-    await fetch(`${baseUrl}/api/items/pudim-fava/availability`, {
+  it('reflects menu availability updates via polling and assigns unique concurrent order numbers', async () => {
+    const patchRes = await fetch(`${baseUrl}/api/items/pudim-fava/availability`, {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ available: false })
     });
+    assert.equal(patchRes.status, 200);
 
-    while (!buffer.includes('event: menu:updated')) {
-      const next = await reader.read();
-      if (next.done) break;
-      buffer += decoder.decode(next.value, { stream: true });
-    }
-    assert.match(buffer, /event: menu:updated/);
-    controller.abort();
+    const menu = await (await fetch(`${baseUrl}/api/menu`)).json();
+    assert.equal(menu.items.find((item) => item.id === 'pudim-fava')?.available, false);
 
     // Concurrent orders from two tables
     const [r1, r2] = await Promise.all([
@@ -190,6 +176,7 @@ describe('Homologação — Assets, Segurança, Persistência e Concorrência', 
     assert.equal(r2.status, 201);
     const d1 = await r1.json();
     const d2 = await r2.json();
-    assert.notEqual(d1.order.order_number, d2.order.order_number);
+    const numbers = [d1.order.order_number, d2.order.order_number].sort((a, b) => a - b);
+    assert.deepEqual(numbers, [101, 102]);
   });
 });

@@ -5,8 +5,11 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   getSettings,
+  hydrateFeedback,
   hydrateItem,
   hydrateOrder,
+  hydrateServiceCall,
+  hydrateTable,
   initDatabase,
   updateSettings
 } from './db.js';
@@ -35,42 +38,8 @@ const VALID_ORDER_STATUSES = new Set([
   'cancelled'
 ]);
 
-export function createApp({ dbPath = path.resolve(__dirname, '../data/cardapio.db') } = {}) {
-  const db = initDatabase(dbPath);
-  const sseClients = new Set();
-
-  function broadcastEvent(eventName, payload) {
-    const serialized = `event: ${eventName}\ndata: ${JSON.stringify(payload)}\n\n`;
-    for (const client of sseClients) {
-      if (
-        client.scope === 'table' &&
-        client.tableCode &&
-        eventName !== 'menu:updated' &&
-        payload?.table_code !== client.tableCode
-      ) {
-        continue;
-      }
-      if (client.scope === 'order' && client.orderId && payload?.id !== client.orderId) {
-        continue;
-      }
-      try {
-        client.res.write(serialized);
-      } catch {
-        sseClients.delete(client);
-      }
-    }
-  }
-
-  const heartbeatTimer = setInterval(() => {
-    for (const client of sseClients) {
-      try {
-        client.res.write(': ping\n\n');
-      } catch {
-        sseClients.delete(client);
-      }
-    }
-  }, 25000);
-  heartbeatTimer.unref?.();
+export function createApp({ dbPath, databaseUrl } = {}) {
+  const dbPromise = initDatabase({ dbPath, databaseUrl });
 
   async function handleRequest(req, res) {
     try {
@@ -84,58 +53,54 @@ export function createApp({ dbPath = path.resolve(__dirname, '../data/cardapio.d
       const method = (req.method || 'GET').toUpperCase();
 
       if (pathname.startsWith('/api/')) {
-        await handleApi(req, res, url, pathname, method);
+        const db = await dbPromise;
+        await handleApi(req, res, url, pathname, method, db);
         return;
       }
       serveStatic(req, res, pathname);
     } catch (err) {
       const status = err.statusCode || 500;
-      sendJson(res, status, { error: err.message || 'Erro interno no servidor.' });
+      if (status >= 500) {
+        console.error('[app] erro interno:', err);
+      }
+      if (!res.headersSent) {
+        sendJson(res, status, { error: err.message || 'Erro interno no servidor.' });
+      } else {
+        res.end();
+      }
     }
   }
 
-  async function handleApi(req, res, url, pathname, method) {
+  async function handleApi(req, res, url, pathname, method, db) {
     if (method === 'GET' && pathname === '/api/health') {
-      return sendJson(res, 200, { ok: true, timestamp: new Date().toISOString() });
+      return sendJson(res, 200, {
+        ok: true,
+        driver: db.driver,
+        timestamp: new Date().toISOString()
+      });
     }
 
     if (method === 'GET' && pathname === '/api/events') {
-      res.writeHead(200, {
-        'Content-Type': 'text/event-stream; charset=utf-8',
-        'Cache-Control': 'no-cache, no-transform',
-        Connection: 'keep-alive'
+      return sendJson(res, 410, {
+        error: 'Eventos SSE foram desativados. Use polling nos endpoints /api/orders, /api/tables/overview e /api/service-calls.'
       });
-      res.write('event: connected\ndata: {"ok":true}\n\n');
-
-      const tableParam = (url.searchParams.get('table') || '').trim().toUpperCase();
-      const orderParam = (url.searchParams.get('orderId') || '').trim();
-      const scope = orderParam ? 'order' : tableParam ? 'table' : 'admin';
-
-      const client = { res, scope, tableCode: tableParam, orderId: orderParam };
-      sseClients.add(client);
-      req.on('close', () => sseClients.delete(client));
-      return;
     }
 
     if (method === 'GET' && pathname === '/api/menu') {
-      const settings = getSettings(db);
-      const categories = db
-        .prepare('SELECT id, name, icon, sort_order FROM categories ORDER BY sort_order ASC, name ASC')
-        .all();
-      const items = db
-        .prepare('SELECT * FROM items ORDER BY sort_order ASC, name ASC')
-        .all()
-        .map(hydrateItem);
-      const tables = db
-        .prepare('SELECT code, label, created_at FROM tables_nfc ORDER BY code ASC')
-        .all();
+      const [settings, categories, itemRows, tableRows] = await Promise.all([
+        getSettings(db),
+        db.all('SELECT id, name, icon, sort_order FROM categories ORDER BY sort_order ASC, name ASC'),
+        db.all('SELECT * FROM items ORDER BY sort_order ASC, name ASC'),
+        db.all('SELECT code, label, created_at FROM tables_nfc ORDER BY code ASC')
+      ]);
+      const items = itemRows.map(hydrateItem);
+      const tables = tableRows.map(hydrateTable);
       return sendJson(res, 200, { settings, categories, items, tables });
     }
 
     if (method === 'PUT' && pathname === '/api/settings') {
       const body = await readJsonBody(req);
-      const settings = updateSettings(db, body);
-      broadcastEvent('menu:updated', { type: 'settings', settings });
+      const settings = await updateSettings(db, body);
       return sendJson(res, 200, { settings });
     }
 
@@ -145,136 +110,140 @@ export function createApp({ dbPath = path.resolve(__dirname, '../data/cardapio.d
       if (!name) return sendJson(res, 400, { error: 'Nome da categoria é obrigatório.' });
       const id = slugify(body.id || name) || `cat-${Date.now()}`;
       const icon = String(body.icon || '🍽️').trim() || '🍽️';
-      const maxOrder = db.prepare('SELECT COALESCE(MAX(sort_order), 0) AS m FROM categories').get().m;
-      db.prepare('INSERT INTO categories (id, name, icon, sort_order) VALUES (?, ?, ?, ?)')
-        .run(id, name, icon, Number(body.sort_order ?? maxOrder + 1));
-      const category = db.prepare('SELECT id, name, icon, sort_order FROM categories WHERE id = ?').get(id);
-      broadcastEvent('menu:updated', { type: 'category' });
+      const maxRow = await db.get('SELECT COALESCE(MAX(sort_order), 0) AS m FROM categories');
+      const sortOrder = body.sort_order === undefined ? Number(maxRow.m) + 1 : Number(body.sort_order);
+      await db.run('INSERT INTO categories (id, name, icon, sort_order) VALUES (?, ?, ?, ?)', [
+        id,
+        name,
+        icon,
+        sortOrder
+      ]);
+      const category = await db.get('SELECT id, name, icon, sort_order FROM categories WHERE id = ?', [id]);
       return sendJson(res, 201, { category });
     }
 
     if (method === 'DELETE' && pathname.startsWith('/api/categories/')) {
       const id = pathname.slice('/api/categories/'.length);
-      const count = db.prepare('SELECT COUNT(*) AS c FROM items WHERE category_id = ?').get(id).c;
-      if (count > 0) {
+      const countRow = await db.get('SELECT COUNT(*) AS c FROM items WHERE category_id = ?', [id]);
+      if (Number(countRow.c) > 0) {
         return sendJson(res, 409, { error: 'Remova ou mova os itens desta categoria antes de excluí-la.' });
       }
-      db.prepare('DELETE FROM categories WHERE id = ?').run(id);
-      broadcastEvent('menu:updated', { type: 'category' });
+      await db.run('DELETE FROM categories WHERE id = ?', [id]);
       return sendJson(res, 200, { ok: true });
     }
 
     if (method === 'POST' && pathname === '/api/items') {
       const body = await readJsonBody(req);
-      const item = validateAndNormalizeItem(db, body);
-      const maxOrder = db
-        .prepare('SELECT COALESCE(MAX(sort_order), 0) AS m FROM items WHERE category_id = ?')
-        .get(item.category_id).m;
+      const item = await validateAndNormalizeItem(db, body);
+      const maxRow = await db.get('SELECT COALESCE(MAX(sort_order), 0) AS m FROM items WHERE category_id = ?', [
+        item.category_id
+      ]);
 
-      db.prepare(`
-        INSERT INTO items (
+      await db.run(
+        `INSERT INTO items (
           id, category_id, name, description, ingredients, allergens,
           price_cents, prep_time_min, tags_json, quick_notes_json,
           modifiers_json, image_key, image_url, serves_label, available, featured, sort_order
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-      `).run(
-        item.id,
-        item.category_id,
-        item.name,
-        item.description,
-        item.ingredients,
-        item.allergens,
-        item.price_cents,
-        item.prep_time_min,
-        JSON.stringify(item.tags),
-        JSON.stringify(item.quick_notes),
-        JSON.stringify(item.modifiers),
-        item.image_key,
-        item.image_url,
-        item.serves_label,
-        item.available ? 1 : 0,
-        item.featured ? 1 : 0,
-        item.sort_order ?? maxOrder + 1
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [
+          item.id,
+          item.category_id,
+          item.name,
+          item.description,
+          item.ingredients,
+          item.allergens,
+          item.price_cents,
+          item.prep_time_min,
+          JSON.stringify(item.tags),
+          JSON.stringify(item.quick_notes),
+          JSON.stringify(item.modifiers),
+          item.image_key,
+          item.image_url,
+          item.serves_label,
+          Boolean(item.available),
+          Boolean(item.featured),
+          item.sort_order ?? Number(maxRow.m) + 1
+        ]
       );
 
-      const saved = hydrateItem(db.prepare('SELECT * FROM items WHERE id = ?').get(item.id));
-      broadcastEvent('menu:updated', { type: 'item', item: saved });
+      const saved = hydrateItem(await db.get('SELECT * FROM items WHERE id = ?', [item.id]));
       return sendJson(res, 201, { item: saved });
     }
 
     if (method === 'PUT' && pathname.startsWith('/api/items/')) {
       const id = pathname.slice('/api/items/'.length);
-      const existing = db.prepare('SELECT * FROM items WHERE id = ?').get(id);
+      const existing = await db.get('SELECT * FROM items WHERE id = ?', [id]);
       if (!existing) return sendJson(res, 404, { error: 'Item não encontrado.' });
 
       const body = await readJsonBody(req);
-      const item = validateAndNormalizeItem(db, { ...hydrateItem(existing), ...body, id });
+      const item = await validateAndNormalizeItem(db, { ...hydrateItem(existing), ...body, id });
 
-      db.prepare(`
-        UPDATE items SET
+      await db.run(
+        `UPDATE items SET
           category_id = ?, name = ?, description = ?, ingredients = ?, allergens = ?,
           price_cents = ?, prep_time_min = ?, tags_json = ?, quick_notes_json = ?,
           modifiers_json = ?, image_key = ?, image_url = ?, serves_label = ?, available = ?, featured = ?, sort_order = ?
-        WHERE id = ?
-      `).run(
-        item.category_id,
-        item.name,
-        item.description,
-        item.ingredients,
-        item.allergens,
-        item.price_cents,
-        item.prep_time_min,
-        JSON.stringify(item.tags),
-        JSON.stringify(item.quick_notes),
-        JSON.stringify(item.modifiers),
-        item.image_key,
-        item.image_url,
-        item.serves_label,
-        item.available ? 1 : 0,
-        item.featured ? 1 : 0,
-        item.sort_order ?? existing.sort_order,
-        id
+        WHERE id = ?`,
+        [
+          item.category_id,
+          item.name,
+          item.description,
+          item.ingredients,
+          item.allergens,
+          item.price_cents,
+          item.prep_time_min,
+          JSON.stringify(item.tags),
+          JSON.stringify(item.quick_notes),
+          JSON.stringify(item.modifiers),
+          item.image_key,
+          item.image_url,
+          item.serves_label,
+          Boolean(item.available),
+          Boolean(item.featured),
+          item.sort_order ?? existing.sort_order,
+          id
+        ]
       );
 
-      const saved = hydrateItem(db.prepare('SELECT * FROM items WHERE id = ?').get(id));
-      broadcastEvent('menu:updated', { type: 'item', item: saved });
+      const saved = hydrateItem(await db.get('SELECT * FROM items WHERE id = ?', [id]));
       return sendJson(res, 200, { item: saved });
     }
 
     if (method === 'PATCH' && /^\/api\/items\/[^/]+\/availability$/.test(pathname)) {
       const id = pathname.split('/')[3];
-      const existing = db.prepare('SELECT * FROM items WHERE id = ?').get(id);
+      const existing = await db.get('SELECT * FROM items WHERE id = ?', [id]);
       if (!existing) return sendJson(res, 404, { error: 'Item não encontrado.' });
       const body = await readJsonBody(req);
-      const available = body.available === undefined ? (existing.available ? 0 : 1) : (body.available ? 1 : 0);
-      db.prepare('UPDATE items SET available = ? WHERE id = ?').run(available, id);
-      const saved = hydrateItem(db.prepare('SELECT * FROM items WHERE id = ?').get(id));
-      broadcastEvent('menu:updated', { type: 'availability', item: saved });
+      const available =
+        body.available === undefined ? !Boolean(existing.available) : Boolean(body.available);
+      await db.run('UPDATE items SET available = ? WHERE id = ?', [available, id]);
+      const saved = hydrateItem(await db.get('SELECT * FROM items WHERE id = ?', [id]));
       return sendJson(res, 200, { item: saved });
     }
 
     if (method === 'DELETE' && pathname.startsWith('/api/items/')) {
       const id = pathname.slice('/api/items/'.length);
-      const result = db.prepare('DELETE FROM items WHERE id = ?').run(id);
+      const result = await db.run('DELETE FROM items WHERE id = ?', [id]);
       if (result.changes === 0) return sendJson(res, 404, { error: 'Item não encontrado.' });
-      broadcastEvent('menu:updated', { type: 'item_deleted', id });
       return sendJson(res, 200, { ok: true });
     }
 
     if (method === 'GET' && pathname === '/api/tables') {
-      const tables = db.prepare('SELECT code, label, created_at FROM tables_nfc ORDER BY code ASC').all();
+      const tables = (await db.all('SELECT code, label, created_at FROM tables_nfc ORDER BY code ASC')).map(
+        hydrateTable
+      );
       return sendJson(res, 200, { tables });
     }
 
     if (method === 'GET' && pathname === '/api/tables/overview') {
-      const overview = buildTablesOverview(db);
+      const overview = await buildTablesOverview(db);
       return sendJson(res, 200, { tables: overview });
     }
 
     if (method === 'GET' && /^\/api\/tables\/[^/]+\/tab$/.test(pathname)) {
       const code = normalizeTableCode(pathname.split('/')[3]);
       if (!code) return sendJson(res, 400, { error: 'Código da mesa inválido.' });
-      const tab = getTableTab(db, code);
+      const tab = await getTableTab(db, code);
       return sendJson(res, 200, tab);
     }
 
@@ -282,8 +251,7 @@ export function createApp({ dbPath = path.resolve(__dirname, '../data/cardapio.d
       const code = normalizeTableCode(pathname.split('/')[3]);
       if (!code) return sendJson(res, 400, { error: 'Código da mesa inválido.' });
       const body = await readJsonBody(req);
-      const result = closeTableTab(db, code, body.payment_method);
-      broadcastEvent('table:closed', { table_code: code, ...result });
+      const result = await closeTableTab(db, code, body.payment_method);
       return sendJson(res, 200, result);
     }
 
@@ -293,17 +261,18 @@ export function createApp({ dbPath = path.resolve(__dirname, '../data/cardapio.d
       if (!code) return sendJson(res, 400, { error: 'Código da mesa ou ponto NFC é obrigatório.' });
       const label = String(body.label || `Mesa ${code}`).trim();
       const now = new Date().toISOString();
-      db.prepare(`
-        INSERT INTO tables_nfc (code, label, created_at) VALUES (?, ?, ?)
-        ON CONFLICT(code) DO UPDATE SET label = excluded.label
-      `).run(code, label, now);
-      const table = db.prepare('SELECT code, label, created_at FROM tables_nfc WHERE code = ?').get(code);
+      await db.run(
+        `INSERT INTO tables_nfc (code, label, created_at) VALUES (?, ?, ?)
+         ON CONFLICT(code) DO UPDATE SET label = excluded.label`,
+        [code, label, now]
+      );
+      const table = hydrateTable(await db.get('SELECT code, label, created_at FROM tables_nfc WHERE code = ?', [code]));
       return sendJson(res, 201, { table });
     }
 
     if (method === 'DELETE' && pathname.startsWith('/api/tables/')) {
       const code = normalizeTableCode(pathname.slice('/api/tables/'.length));
-      db.prepare('DELETE FROM tables_nfc WHERE code = ?').run(code);
+      await db.run('DELETE FROM tables_nfc WHERE code = ?', [code]);
       return sendJson(res, 200, { ok: true });
     }
 
@@ -323,7 +292,11 @@ export function createApp({ dbPath = path.resolve(__dirname, '../data/cardapio.d
         params.push(table);
       }
       if (idsParam) {
-        const ids = idsParam.split(',').map((s) => s.trim()).filter(Boolean).slice(0, 30);
+        const ids = idsParam
+          .split(',')
+          .map((s) => s.trim())
+          .filter(Boolean)
+          .slice(0, 30);
         if (ids.length > 0) {
           conditions.push(`id IN (${ids.map(() => '?').join(',')})`);
           params.push(...ids);
@@ -331,27 +304,31 @@ export function createApp({ dbPath = path.resolve(__dirname, '../data/cardapio.d
       }
 
       const whereClause = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
-      const orderRows = db
-        .prepare(`SELECT * FROM orders ${whereClause} ORDER BY created_at DESC LIMIT 100`)
-        .all(...params);
+      const orderRows = await db.all(
+        `SELECT * FROM orders ${whereClause} ORDER BY created_at DESC LIMIT 100`,
+        params
+      );
 
-      const getItems = db.prepare('SELECT * FROM order_items WHERE order_id = ? ORDER BY id ASC');
-      const orders = orderRows.map((row) => hydrateOrder(row, getItems.all(row.id)));
+      const orders = await Promise.all(
+        orderRows.map(async (row) => {
+          const itemRows = await db.all('SELECT * FROM order_items WHERE order_id = ? ORDER BY id ASC', [row.id]);
+          return hydrateOrder(row, itemRows);
+        })
+      );
       return sendJson(res, 200, { orders });
     }
 
     if (method === 'GET' && pathname.startsWith('/api/orders/')) {
       const id = pathname.slice('/api/orders/'.length);
-      const row = db.prepare('SELECT * FROM orders WHERE id = ?').get(id);
+      const row = await db.get('SELECT * FROM orders WHERE id = ?', [id]);
       if (!row) return sendJson(res, 404, { error: 'Pedido não encontrado.' });
-      const itemRows = db.prepare('SELECT * FROM order_items WHERE order_id = ? ORDER BY id ASC').all(id);
+      const itemRows = await db.all('SELECT * FROM order_items WHERE order_id = ? ORDER BY id ASC', [id]);
       return sendJson(res, 200, { order: hydrateOrder(row, itemRows) });
     }
 
     if (method === 'POST' && pathname === '/api/orders') {
       const body = await readJsonBody(req);
-      const order = createOrder(db, body);
-      broadcastEvent('order:created', order);
+      const order = await createOrder(db, body);
       return sendJson(res, 201, { order });
     }
 
@@ -362,15 +339,14 @@ export function createApp({ dbPath = path.resolve(__dirname, '../data/cardapio.d
       if (!VALID_ORDER_STATUSES.has(nextStatus)) {
         return sendJson(res, 400, { error: 'Status de pedido inválido.' });
       }
-      const existing = db.prepare('SELECT * FROM orders WHERE id = ?').get(id);
+      const existing = await db.get('SELECT * FROM orders WHERE id = ?', [id]);
       if (!existing) return sendJson(res, 404, { error: 'Pedido não encontrado.' });
 
       const now = new Date().toISOString();
-      db.prepare('UPDATE orders SET status = ?, updated_at = ? WHERE id = ?').run(nextStatus, now, id);
-      const updatedRow = db.prepare('SELECT * FROM orders WHERE id = ?').get(id);
-      const itemRows = db.prepare('SELECT * FROM order_items WHERE order_id = ? ORDER BY id ASC').all(id);
+      await db.run('UPDATE orders SET status = ?, updated_at = ? WHERE id = ?', [nextStatus, now, id]);
+      const updatedRow = await db.get('SELECT * FROM orders WHERE id = ?', [id]);
+      const itemRows = await db.all('SELECT * FROM order_items WHERE order_id = ? ORDER BY id ASC', [id]);
       const order = hydrateOrder(updatedRow, itemRows);
-      broadcastEvent('order:updated', order);
       return sendJson(res, 200, { order });
     }
 
@@ -378,26 +354,24 @@ export function createApp({ dbPath = path.resolve(__dirname, '../data/cardapio.d
       const status = (url.searchParams.get('status') || 'pending').trim();
       const rows =
         status === 'all'
-          ? db.prepare('SELECT * FROM service_calls ORDER BY created_at DESC LIMIT 60').all()
-          : db.prepare('SELECT * FROM service_calls WHERE status = ? ORDER BY created_at ASC').all(status);
-      return sendJson(res, 200, { calls: rows });
+          ? await db.all('SELECT * FROM service_calls ORDER BY created_at DESC LIMIT 60')
+          : await db.all('SELECT * FROM service_calls WHERE status = ? ORDER BY created_at ASC', [status]);
+      return sendJson(res, 200, { calls: rows.map(hydrateServiceCall) });
     }
 
     if (method === 'POST' && pathname === '/api/service-calls') {
       const body = await readJsonBody(req);
-      const call = createServiceCall(db, body);
-      broadcastEvent('service_call:created', call);
+      const call = await createServiceCall(db, body);
       return sendJson(res, 201, { call });
     }
 
     if (method === 'PATCH' && /^\/api\/service-calls\/[^/]+\/resolve$/.test(pathname)) {
       const id = pathname.split('/')[3];
-      const existing = db.prepare('SELECT * FROM service_calls WHERE id = ?').get(id);
+      const existing = await db.get('SELECT * FROM service_calls WHERE id = ?', [id]);
       if (!existing) return sendJson(res, 404, { error: 'Chamado não encontrado.' });
       const now = new Date().toISOString();
-      db.prepare("UPDATE service_calls SET status = 'resolved', resolved_at = ? WHERE id = ?").run(now, id);
-      const updated = db.prepare('SELECT * FROM service_calls WHERE id = ?').get(id);
-      broadcastEvent('service_call:resolved', updated);
+      await db.run("UPDATE service_calls SET status = 'resolved', resolved_at = ? WHERE id = ?", [now, id]);
+      const updated = hydrateServiceCall(await db.get('SELECT * FROM service_calls WHERE id = ?', [id]));
       return sendJson(res, 200, { call: updated });
     }
 
@@ -411,15 +385,19 @@ export function createApp({ dbPath = path.resolve(__dirname, '../data/cardapio.d
       const tableCode = normalizeTableCode(body.table_code) || 'BALCAO';
       const comment = String(body.comment || '').trim().slice(0, 400);
       const now = new Date().toISOString();
-      db.prepare('INSERT INTO feedback (id, table_code, rating, comment, created_at) VALUES (?, ?, ?, ?, ?)')
-        .run(id, tableCode, rating, comment, now);
-      const saved = db.prepare('SELECT * FROM feedback WHERE id = ?').get(id);
-      broadcastEvent('feedback:created', saved);
+      await db.run('INSERT INTO feedback (id, table_code, rating, comment, created_at) VALUES (?, ?, ?, ?, ?)', [
+        id,
+        tableCode,
+        rating,
+        comment,
+        now
+      ]);
+      const saved = hydrateFeedback(await db.get('SELECT * FROM feedback WHERE id = ?', [id]));
       return sendJson(res, 201, { feedback: saved });
     }
 
     if (method === 'GET' && pathname === '/api/metrics') {
-      return sendJson(res, 200, getOperationalMetrics(db));
+      return sendJson(res, 200, await getOperationalMetrics(db));
     }
 
     return sendJson(res, 404, { error: 'Rota da API não encontrada.' });
@@ -459,33 +437,23 @@ export function createApp({ dbPath = path.resolve(__dirname, '../data/cardapio.d
     void handleRequest(req, res);
   });
 
-  function close() {
-    clearInterval(heartbeatTimer);
-    for (const client of sseClients) {
-      try {
-        client.res.end();
-      } catch {
-        // ignore closed sockets
-      }
-    }
-    sseClients.clear();
-    return new Promise((resolve) => {
-      server.close(() => {
-        try {
-          db.close();
-        } catch {
-          // already closed
-        }
-        resolve();
-      });
+  async function close() {
+    await new Promise((resolve) => {
+      server.close(() => resolve());
     });
+    try {
+      const db = await dbPromise;
+      await db.close();
+    } catch {
+      // nunca inicializado ou já fechado
+    }
   }
 
-  return { server, db, close };
+  return { server, ready: dbPromise, handleRequest, close };
 }
 
-function createOrder(db, body) {
-  const settings = getSettings(db);
+async function createOrder(db, body) {
+  const settings = await getSettings(db);
   if (!settings.is_open) {
     throw httpError(409, 'O estabelecimento está pausado para novos pedidos no momento.');
   }
@@ -501,7 +469,6 @@ function createOrder(db, body) {
     throw httpError(400, 'Adicione pelo menos um item antes de enviar o pedido.');
   }
 
-  const getItemStmt = db.prepare('SELECT * FROM items WHERE id = ?');
   const preparedItems = [];
   let subtotalCents = 0;
 
@@ -512,8 +479,7 @@ function createOrder(db, body) {
       throw httpError(400, 'Quantidade ou identificador de item inválido.');
     }
 
-    const dbRow = getItemStmt.get(itemId);
-    const dbItem = hydrateItem(dbRow);
+    const dbItem = hydrateItem(await db.get('SELECT * FROM items WHERE id = ?', [itemId]));
     if (!dbItem) {
       throw httpError(404, `Item "${itemId}" não encontrado no cardápio.`);
     }
@@ -572,71 +538,64 @@ function createOrder(db, body) {
   const orderId = crypto.randomUUID();
   const now = new Date().toISOString();
 
-  db.exec('BEGIN IMMEDIATE');
-  try {
-    const maxNumRow = db.prepare('SELECT COALESCE(MAX(order_number), 100) AS m FROM orders').get();
-    const orderNumber = Number(maxNumRow.m) + 1;
+  return db.transaction(async (tx) => {
+    const orderNumber = await tx.nextOrderNumber();
 
-    db.prepare(`
-      INSERT INTO orders (
+    await tx.run(
+      `INSERT INTO orders (
         id, order_number, table_code, customer_name, general_notes,
         status, subtotal_cents, service_fee_cents, total_cents,
         channel, created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, 'received', ?, ?, ?, ?, ?, ?)
-    `).run(
-      orderId,
-      orderNumber,
-      tableCode,
-      customerName,
-      generalNotes,
-      subtotalCents,
-      serviceFeeCents,
-      totalCents,
-      channel,
-      now,
-      now
+      ) VALUES (?, ?, ?, ?, ?, 'received', ?, ?, ?, ?, ?, ?)`,
+      [
+        orderId,
+        orderNumber,
+        tableCode,
+        customerName,
+        generalNotes,
+        subtotalCents,
+        serviceFeeCents,
+        totalCents,
+        channel,
+        now,
+        now
+      ]
     );
 
-    const insertOrderItem = db.prepare(`
-      INSERT INTO order_items (
-        order_id, item_id, item_name, quantity, unit_price_cents,
-        modifiers_json, notes, is_allergy, line_total_cents
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-    `);
-
     for (const line of preparedItems) {
-      insertOrderItem.run(
-        orderId,
-        line.item_id,
-        line.item_name,
-        line.quantity,
-        line.unit_price_cents,
-        JSON.stringify(line.modifiers),
-        line.notes,
-        line.is_allergy ? 1 : 0,
-        line.line_total_cents
+      await tx.run(
+        `INSERT INTO order_items (
+          order_id, item_id, item_name, quantity, unit_price_cents,
+          modifiers_json, notes, is_allergy, line_total_cents
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [
+          orderId,
+          line.item_id,
+          line.item_name,
+          line.quantity,
+          line.unit_price_cents,
+          JSON.stringify(line.modifiers),
+          line.notes,
+          Boolean(line.is_allergy),
+          line.line_total_cents
+        ]
       );
     }
 
-    db.exec('COMMIT');
-  } catch (err) {
-    db.exec('ROLLBACK');
-    throw err;
-  }
-
-  const orderRow = db.prepare('SELECT * FROM orders WHERE id = ?').get(orderId);
-  const itemRows = db.prepare('SELECT * FROM order_items WHERE order_id = ? ORDER BY id ASC').all(orderId);
-  return hydrateOrder(orderRow, itemRows);
+    const orderRow = await tx.get('SELECT * FROM orders WHERE id = ?', [orderId]);
+    const itemRows = await tx.all('SELECT * FROM order_items WHERE order_id = ? ORDER BY id ASC', [orderId]);
+    return hydrateOrder(orderRow, itemRows);
+  });
 }
 
-function validateAndNormalizeItem(db, body) {
+async function validateAndNormalizeItem(db, body) {
   const name = String(body.name || '').trim();
   const categoryId = String(body.category_id || '').trim();
   const priceCents = Math.round(Number(body.price_cents));
 
   if (!name) throw httpError(400, 'Nome do item é obrigatório.');
   if (!categoryId) throw httpError(400, 'Categoria é obrigatória.');
-  const catExists = db.prepare('SELECT id FROM categories WHERE id = ?').get(categoryId);
+  const catExists = await db.get('SELECT id FROM categories WHERE id = ?', [categoryId]);
   if (!catExists) throw httpError(400, 'Categoria selecionada não existe.');
   if (!Number.isFinite(priceCents) || priceCents < 0) {
     throw httpError(400, 'Preço inválido.');
@@ -699,22 +658,26 @@ function slugify(str) {
     .slice(0, 48);
 }
 
-function getTableTab(db, tableCode) {
-  const tableInfo = db.prepare('SELECT code, label FROM tables_nfc WHERE code = ?').get(tableCode) || {
+async function getTableTab(db, tableCode) {
+  const tableRow = await db.get('SELECT code, label FROM tables_nfc WHERE code = ?', [tableCode]);
+  const tableInfo = tableRow || {
     code: tableCode,
     label: tableCode === 'BALCAO' ? 'Balcão / Retirada' : `Mesa ${tableCode}`
   };
 
-  const orderRows = db
-    .prepare(
-      `SELECT * FROM orders
-       WHERE table_code = ? AND bill_status != 'paid' AND status != 'cancelled'
-       ORDER BY created_at ASC`
-    )
-    .all(tableCode);
+  const orderRows = await db.all(
+    `SELECT * FROM orders
+     WHERE table_code = ? AND bill_status != 'paid' AND status != 'cancelled'
+     ORDER BY created_at ASC`,
+    [tableCode]
+  );
 
-  const getItems = db.prepare('SELECT * FROM order_items WHERE order_id = ? ORDER BY id ASC');
-  const orders = orderRows.map((r) => hydrateOrder(r, getItems.all(r.id)));
+  const orders = await Promise.all(
+    orderRows.map(async (row) => {
+      const itemRows = await db.all('SELECT * FROM order_items WHERE order_id = ? ORDER BY id ASC', [row.id]);
+      return hydrateOrder(row, itemRows);
+    })
+  );
 
   const subtotalCents = orders.reduce((s, o) => s + o.subtotal_cents, 0);
   const serviceFeeCents = orders.reduce((s, o) => s + o.service_fee_cents, 0);
@@ -725,9 +688,12 @@ function getTableTab(db, tableCode) {
       ? 'open'
       : 'empty';
 
-  const pendingCalls = db
-    .prepare("SELECT * FROM service_calls WHERE table_code = ? AND status = 'pending' ORDER BY created_at DESC")
-    .all(tableCode);
+  const pendingCalls = (
+    await db.all(
+      "SELECT * FROM service_calls WHERE table_code = ? AND status = 'pending' ORDER BY created_at DESC",
+      [tableCode]
+    )
+  ).map(hydrateServiceCall);
 
   return {
     table: tableInfo,
@@ -740,25 +706,27 @@ function getTableTab(db, tableCode) {
   };
 }
 
-function buildTablesOverview(db) {
-  const tables = db.prepare('SELECT code, label, created_at FROM tables_nfc ORDER BY code ASC').all();
-  return tables.map((t) => {
-    const tab = getTableTab(db, t.code);
-    return {
-      ...t,
-      open_orders_count: tab.orders.length,
-      bill_status: tab.bill_status,
-      total_cents: tab.total_cents,
-      pending_calls: tab.pending_calls
-    };
-  });
+async function buildTablesOverview(db) {
+  const tables = (await db.all('SELECT code, label, created_at FROM tables_nfc ORDER BY code ASC')).map(
+    hydrateTable
+  );
+  return Promise.all(
+    tables.map(async (t) => {
+      const tab = await getTableTab(db, t.code);
+      return {
+        ...t,
+        open_orders_count: tab.orders.length,
+        bill_status: tab.bill_status,
+        total_cents: tab.total_cents,
+        pending_calls: tab.pending_calls
+      };
+    })
+  );
 }
 
-function createServiceCall(db, body) {
+async function createServiceCall(db, body) {
   const tableCode = normalizeTableCode(body.table_code) || 'BALCAO';
-  const callType = ['waiter', 'bill', 'water', 'cutlery'].includes(body.call_type)
-    ? body.call_type
-    : 'waiter';
+  const callType = ['waiter', 'bill', 'water', 'cutlery'].includes(body.call_type) ? body.call_type : 'waiter';
   const reason = String(body.reason || '').trim().slice(0, 200);
   const paymentMethod = String(body.payment_method || '').trim().slice(0, 40);
   const splitWays = Math.max(1, Math.min(20, Math.round(Number(body.split_ways || 1))));
@@ -766,118 +734,129 @@ function createServiceCall(db, body) {
   const id = crypto.randomUUID();
   const now = new Date().toISOString();
 
-  db.exec('BEGIN IMMEDIATE');
-  try {
-    db.prepare(`
-      INSERT INTO service_calls (
+  return db.transaction(async (tx) => {
+    await tx.run(
+      `INSERT INTO service_calls (
         id, table_code, call_type, reason, payment_method, split_ways, status, created_at
-      ) VALUES (?, ?, ?, ?, ?, ?, 'pending', ?)
-    `).run(id, tableCode, callType, reason, paymentMethod, splitWays, now);
+      ) VALUES (?, ?, ?, ?, ?, ?, 'pending', ?)`,
+      [id, tableCode, callType, reason, paymentMethod, splitWays, now]
+    );
 
     if (callType === 'bill') {
-      db.prepare(`
-        UPDATE orders
-        SET bill_status = 'requested', payment_method = ?, split_ways = ?, updated_at = ?
-        WHERE table_code = ? AND bill_status = 'open' AND status != 'cancelled'
-      `).run(paymentMethod, splitWays, now, tableCode);
+      await tx.run(
+        `UPDATE orders
+         SET bill_status = 'requested', payment_method = ?, split_ways = ?, updated_at = ?
+         WHERE table_code = ? AND bill_status = 'open' AND status != 'cancelled'`,
+        [paymentMethod, splitWays, now, tableCode]
+      );
     }
 
-    db.exec('COMMIT');
-  } catch (err) {
-    db.exec('ROLLBACK');
-    throw err;
-  }
-
-  return db.prepare('SELECT * FROM service_calls WHERE id = ?').get(id);
+    return hydrateServiceCall(await tx.get('SELECT * FROM service_calls WHERE id = ?', [id]));
+  });
 }
 
-function closeTableTab(db, tableCode, paymentMethod = '') {
+async function closeTableTab(db, tableCode, paymentMethod = '') {
   const now = new Date().toISOString();
   const method = String(paymentMethod || '').trim().slice(0, 40);
 
-  db.exec('BEGIN IMMEDIATE');
-  try {
-    const openRows = db
-      .prepare(
-        `SELECT COUNT(*) AS c, COALESCE(SUM(total_cents), 0) AS total
-         FROM orders WHERE table_code = ? AND bill_status != 'paid' AND status != 'cancelled'`
-      )
-      .get(tableCode);
+  return db.transaction(async (tx) => {
+    const openRows = await tx.get(
+      `SELECT COUNT(*) AS c, COALESCE(SUM(total_cents), 0) AS total
+       FROM orders WHERE table_code = ? AND bill_status != 'paid' AND status != 'cancelled'`,
+      [tableCode]
+    );
 
-    db.prepare(`
-      UPDATE orders
-      SET bill_status = 'paid',
-          payment_method = CASE WHEN ? != '' THEN ? ELSE payment_method END,
-          status = CASE WHEN status IN ('received', 'preparing', 'ready') THEN 'delivered' ELSE status END,
-          closed_at = ?,
-          updated_at = ?
-      WHERE table_code = ? AND bill_status != 'paid' AND status != 'cancelled'
-    `).run(method, method, now, now, tableCode);
+    await tx.run(
+      `UPDATE orders
+       SET bill_status = 'paid',
+           payment_method = CASE WHEN ? != '' THEN ? ELSE payment_method END,
+           status = CASE WHEN status IN ('received', 'preparing', 'ready') THEN 'delivered' ELSE status END,
+           closed_at = ?,
+           updated_at = ?
+       WHERE table_code = ? AND bill_status != 'paid' AND status != 'cancelled'`,
+      [method, method, now, now, tableCode]
+    );
 
-    db.prepare(`
-      UPDATE service_calls
-      SET status = 'resolved', resolved_at = ?
-      WHERE table_code = ? AND status = 'pending'
-    `).run(now, tableCode);
+    await tx.run(
+      `UPDATE service_calls
+       SET status = 'resolved', resolved_at = ?
+       WHERE table_code = ? AND status = 'pending'`,
+      [now, tableCode]
+    );
 
-    db.exec('COMMIT');
     return {
       ok: true,
       closed_orders: Number(openRows.c || 0),
       closed_total_cents: Number(openRows.total || 0),
       closed_at: now
     };
-  } catch (err) {
-    db.exec('ROLLBACK');
-    throw err;
-  }
+  });
 }
 
-function getOperationalMetrics(db) {
-  const orderStats = db
-    .prepare(`
+async function getOperationalMetrics(db) {
+  const [orderStats, feedbackStats, recentFeedbackRows] = await Promise.all([
+    db.get(`
       SELECT
         COUNT(*) AS total_orders,
         COALESCE(SUM(CASE WHEN bill_status = 'paid' THEN total_cents ELSE 0 END), 0) AS paid_cents,
         COALESCE(SUM(CASE WHEN bill_status != 'paid' THEN total_cents ELSE 0 END), 0) AS open_cents
       FROM orders
       WHERE status != 'cancelled'
-    `)
-    .get();
-
-  const feedbackStats = db
-    .prepare(`
+    `),
+    db.get(`
       SELECT COUNT(*) AS count, COALESCE(AVG(rating), 0) AS avg_rating
       FROM feedback
-    `)
-    .get();
-
-  const recentFeedback = db
-    .prepare('SELECT * FROM feedback ORDER BY created_at DESC LIMIT 20')
-    .all();
+    `),
+    db.all('SELECT * FROM feedback ORDER BY created_at DESC LIMIT 20')
+  ]);
 
   const totalOrders = Number(orderStats.total_orders || 0);
-  const totalRevenue = Number(orderStats.paid_cents || 0) + Number(orderStats.open_cents || 0);
+  const paidCents = Number(orderStats.paid_cents || 0);
+  const openCents = Number(orderStats.open_cents || 0);
+  const totalRevenue = paidCents + openCents;
 
   return {
     total_orders: totalOrders,
-    revenue_paid_cents: Number(orderStats.paid_cents || 0),
-    revenue_open_cents: Number(orderStats.open_cents || 0),
+    revenue_paid_cents: paidCents,
+    revenue_open_cents: openCents,
     avg_ticket_cents: totalOrders > 0 ? Math.round(totalRevenue / totalOrders) : 0,
     feedback_count: Number(feedbackStats.count || 0),
     avg_rating: Number(Number(feedbackStats.avg_rating || 0).toFixed(1)),
-    recent_feedback: recentFeedback
+    recent_feedback: recentFeedbackRows.map(hydrateFeedback)
   };
 }
 
-function httpError(statusCode, message) {
-  const err = new Error(message);
-  err.statusCode = statusCode;
-  return err;
-}
+async function readJsonBody(req) {
+  let preParsed;
+  try {
+    preParsed = req.body;
+  } catch {
+    throw httpError(400, 'JSON inválido no corpo da requisição.');
+  }
 
-function readJsonBody(req) {
+  const parseRaw = (raw) => {
+    if (!raw || !String(raw).trim()) return {};
+    try {
+      const parsed = JSON.parse(raw);
+      return parsed && typeof parsed === 'object' ? parsed : {};
+    } catch {
+      throw httpError(400, 'JSON inválido no corpo da requisição.');
+    }
+  };
+
+  if (preParsed !== undefined && preParsed !== null) {
+    if (Buffer.isBuffer(preParsed)) return parseRaw(preParsed.toString('utf8'));
+    if (typeof preParsed === 'string') return parseRaw(preParsed);
+    if (typeof preParsed === 'object') return preParsed;
+  }
+
+  if (req.readableEnded) return {};
+
   return new Promise((resolve, reject) => {
+    if (typeof req.on !== 'function') {
+      resolve({});
+      return;
+    }
     const chunks = [];
     let total = 0;
     req.on('data', (chunk) => {
@@ -900,6 +879,12 @@ function readJsonBody(req) {
     });
     req.on('error', (err) => reject(err));
   });
+}
+
+function httpError(statusCode, message) {
+  const err = new Error(message);
+  err.statusCode = statusCode;
+  return err;
 }
 
 function sendJson(res, statusCode, payload) {

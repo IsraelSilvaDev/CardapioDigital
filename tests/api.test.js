@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, it } from 'node:test';
+import { restoreOriginalUrl } from '../api/index.js';
 import { encodeQrMatrix, renderQrSvg } from '../public/js/qr-svg.js';
 import { createApp } from '../src/app.js';
 
@@ -150,21 +151,11 @@ describe('Cardápio Digital NFC API & Routes', () => {
     assert.equal(okRes.status, 201);
   });
 
-  it('transitions order status and broadcasts SSE events in real time', async () => {
-    const controller = new AbortController();
-    const sseRes = await fetch(`${baseUrl}/api/events?table=03`, {
-      signal: controller.signal
-    });
-    assert.equal(sseRes.status, 200);
-
-    const reader = sseRes.body.getReader();
-    const decoder = new TextDecoder();
-    let buffer = '';
-
-    // Read initial connected chunk
-    const firstChunk = await reader.read();
-    buffer += decoder.decode(firstChunk.value, { stream: true });
-    assert.match(buffer, /event: connected/);
+  it('disables legacy SSE and reflects order status transitions via polling endpoints', async () => {
+    const legacyRes = await fetch(`${baseUrl}/api/events?table=03`);
+    assert.equal(legacyRes.status, 410);
+    const legacyPayload = await legacyRes.json();
+    assert.match(legacyPayload.error, /polling/i);
 
     // Create order on table 03
     const createRes = await fetch(`${baseUrl}/api/orders`, {
@@ -175,27 +166,57 @@ describe('Cardápio Digital NFC API & Routes', () => {
         items: [{ item_id: 'soda-tangerina', quantity: 1, notes: 'Pouco gelo' }]
       })
     });
+    assert.equal(createRes.status, 201);
     const { order } = await createRes.json();
 
-    // Update order status
+    const tabBefore = await (await fetch(`${baseUrl}/api/tables/03/tab`)).json();
+    assert.equal(tabBefore.orders.find((o) => o.id === order.id)?.status, 'received');
+
+    // Update order status (admin)
     const patchRes = await fetch(`${baseUrl}/api/orders/${order.id}/status`, {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ status: 'preparing' })
     });
     assert.equal(patchRes.status, 200);
+    const patchPayload = await patchRes.json();
+    assert.equal(patchPayload.order.status, 'preparing');
 
-    while (!buffer.includes('event: order:updated')) {
-      const next = await reader.read();
-      if (next.done) break;
-      buffer += decoder.decode(next.value, { stream: true });
-    }
+    // Customer/admin polling sees the updated status, notes and table overview.
+    const tabAfter = await (await fetch(`${baseUrl}/api/tables/03/tab`)).json();
+    const updated = tabAfter.orders.find((o) => o.id === order.id);
+    assert.equal(updated.status, 'preparing');
+    assert.equal(updated.items[0].notes, 'Pouco gelo');
 
-    assert.match(buffer, /event: order:created/);
-    assert.match(buffer, /event: order:updated/);
-    assert.match(buffer, /"status":"preparing"/);
+    const orderById = await (await fetch(`${baseUrl}/api/orders/${order.id}`)).json();
+    assert.equal(orderById.order.status, 'preparing');
 
-    controller.abort();
+    const overview = await (await fetch(`${baseUrl}/api/tables/overview`)).json();
+    assert.equal(overview.tables.find((t) => t.code === '03')?.open_orders_count, 1);
+  });
+
+  it('restores the original path and query string from Vercel API rewrites', () => {
+    const routeReq = {
+      url: '/api?__path=orders/abc-123/status&status=all',
+      headers: { host: 'cardapio.vercel.app' }
+    };
+    restoreOriginalUrl(routeReq);
+    assert.equal(routeReq.url, '/api/orders/abc-123/status?status=all');
+
+    const encodedReq = {
+      url: '/api?__path=tables/05/tab&foo=bar',
+      headers: { host: 'localhost' }
+    };
+    restoreOriginalUrl(encodedReq);
+    assert.equal(encodedReq.url, '/api/tables/05/tab?foo=bar');
+
+    const untouchedReq = { url: '/api/orders?table=05', headers: {} };
+    restoreOriginalUrl(untouchedReq);
+    assert.equal(untouchedReq.url, '/api/orders?table=05');
+
+    const rootApiReq = { url: '/api?__path=&x=1', headers: {} };
+    restoreOriginalUrl(rootApiReq);
+    assert.equal(rootApiReq.url, '/api?x=1');
   });
 
   it('supports creating, updating, and deleting menu items and NFC tables', async () => {

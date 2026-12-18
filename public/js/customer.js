@@ -53,8 +53,13 @@ const state = {
   justClosedMessage: false,
   detailDraft: null,
   waiterDraft: { type: 'waiter', reason: '' },
-  eventSource: null
+  pollTimer: null,
+  pollInFlight: false,
+  pollSnapshot: null,
+  menuSignature: ''
 };
+
+const CUSTOMER_POLL_INTERVAL_MS = 5000;
 
 const els = {
   restaurantName: document.getElementById('restaurantName'),
@@ -99,7 +104,7 @@ async function init() {
   bindEvents();
   await loadMenu();
   await refreshTableTab();
-  connectRealtime();
+  startPolling();
   renderAll();
 }
 
@@ -118,26 +123,63 @@ function detectTableFromUrl() {
   }
 }
 
+function menuDataSignature(data) {
+  return JSON.stringify({
+    settings: data.settings,
+    categories: data.categories,
+    items: data.items,
+    tables: data.tables || []
+  });
+}
+
+function applyMenuData(data) {
+  state.settings = data.settings;
+  state.categories = data.categories;
+  state.items = data.items;
+  state.tables = data.tables || [];
+  state.menuSignature = menuDataSignature(data);
+  if (!state.tableCode && state.tables.length > 0) {
+    state.tableCode = state.tables[0].code;
+  }
+}
+
 async function loadMenu() {
   try {
     const data = await api.getMenu();
-    state.settings = data.settings;
-    state.categories = data.categories;
-    state.items = data.items;
-    state.tables = data.tables || [];
-    if (!state.tableCode && state.tables.length > 0) {
-      state.tableCode = state.tables[0].code;
-    }
+    applyMenuData(data);
   } catch (err) {
     els.menuContainer.innerHTML = `<div class="empty-state">${escapeHtml(err.message)}</div>`;
   }
+}
+
+async function refreshMenuIfChanged() {
+  try {
+    const data = await api.getMenu();
+    if (menuDataSignature(data) === state.menuSignature) return false;
+    applyMenuData(data);
+    renderAll();
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function captureTabSnapshot(tab) {
+  const orders = tab?.orders || [];
+  return {
+    orderStatuses: new Map(orders.map((order) => [order.id, order.status])),
+    pendingCallIds: new Set((tab?.pending_calls || []).map((call) => call.id)),
+    hasOpenTab: orders.length > 0 || Boolean(tab?.bill_status && tab.bill_status !== 'empty')
+  };
 }
 
 async function refreshTableTab() {
   const code = state.tableCode || 'BALCAO';
   try {
     const tab = await api.getTableTab(code);
+    if (code !== (state.tableCode || 'BALCAO')) return;
     state.tableTab = tab;
+    state.pollSnapshot = captureTabSnapshot(tab);
     renderOrdersHeaderBadge();
     if (!els.ordersModal.hidden) {
       renderOrdersModal();
@@ -147,67 +189,71 @@ async function refreshTableTab() {
   }
 }
 
-function connectRealtime() {
-  if (state.eventSource) {
-    state.eventSource.close();
+function stopPolling() {
+  if (state.pollTimer) {
+    clearInterval(state.pollTimer);
+    state.pollTimer = null;
   }
-  const qs = state.tableCode ? `?table=${encodeURIComponent(state.tableCode)}` : '';
-  const es = new EventSource(`/api/events${qs}`);
-  state.eventSource = es;
+}
 
-  es.addEventListener('menu:updated', async () => {
-    await loadMenu();
-    renderAll();
-  });
+function startPolling({ resetBaseline = false } = {}) {
+  stopPolling();
+  if (resetBaseline) state.pollSnapshot = null;
+  state.pollTimer = setInterval(() => {
+    if (!document.hidden) pollCustomerData();
+  }, CUSTOMER_POLL_INTERVAL_MS);
+}
 
-  es.addEventListener('order:created', async (event) => {
-    try {
-      const order = JSON.parse(event.data);
-      if (order.table_code === (state.tableCode || 'BALCAO')) {
-        await refreshTableTab();
-      }
-    } catch {
-      // ignore
+async function pollCustomerData() {
+  if (state.pollInFlight || document.hidden) return;
+  state.pollInFlight = true;
+  try {
+    await refreshMenuIfChanged();
+
+    const code = state.tableCode || 'BALCAO';
+    const tab = await api.getTableTab(code);
+    if (code !== (state.tableCode || 'BALCAO')) return;
+
+    const previous = state.pollSnapshot;
+    const next = captureTabSnapshot(tab);
+    const closedNow = Boolean(
+      previous?.hasOpenTab && tab.bill_status === 'empty' && (tab.orders || []).length === 0
+    );
+
+    if (closedNow) {
+      state.justClosedMessage = true;
     }
-  });
-
-  es.addEventListener('order:updated', async (event) => {
-    try {
-      const updated = JSON.parse(event.data);
-      if (updated.table_code === (state.tableCode || 'BALCAO')) {
-        await refreshTableTab();
-        const meta = ORDER_STATUS_META[updated.status] || { label: updated.status };
-        showToast(`Pedido #${updated.order_number}: ${meta.label}`);
-      }
-    } catch {
-      // ignore
+    state.tableTab = tab;
+    state.pollSnapshot = next;
+    renderOrdersHeaderBadge();
+    if (!els.ordersModal.hidden) {
+      renderOrdersModal();
     }
-  });
+    if (!previous) return;
 
-  es.addEventListener('service_call:resolved', async (event) => {
-    try {
-      const call = JSON.parse(event.data);
-      if (call.table_code === (state.tableCode || 'BALCAO')) {
-        await refreshTableTab();
-        showToast('Atendente a caminho da sua mesa!');
-      }
-    } catch {
-      // ignore
+    if (closedNow) {
+      showToast('Conta encerrada! Obrigado pela visita.');
+      return;
     }
-  });
 
-  es.addEventListener('table:closed', async (event) => {
-    try {
-      const payload = JSON.parse(event.data);
-      if (payload.table_code === (state.tableCode || 'BALCAO')) {
-        state.justClosedMessage = true;
-        await refreshTableTab();
-        showToast('Conta encerrada! Obrigado pela visita.');
-      }
-    } catch {
-      // ignore
+    if ([...previous.pendingCallIds].some((id) => !next.pendingCallIds.has(id))) {
+      showToast('Atendente a caminho da sua mesa!');
     }
-  });
+
+    let statusToast = '';
+    for (const order of tab.orders || []) {
+      const previousStatus = previous.orderStatuses.get(order.id);
+      if (previousStatus && previousStatus !== order.status) {
+        const meta = ORDER_STATUS_META[order.status] || { label: order.status };
+        statusToast = `Pedido #${order.order_number}: ${meta.label}`;
+      }
+    }
+    if (statusToast) showToast(statusToast);
+  } catch {
+    // ignore transient fetch errors; o próximo ciclo tenta novamente
+  } finally {
+    state.pollInFlight = false;
+  }
 }
 
 function bindEvents() {
@@ -248,6 +294,10 @@ function bindEvents() {
         b.hidden = true;
       });
     }
+  });
+
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden) pollCustomerData();
   });
 }
 
@@ -1073,7 +1123,7 @@ function renderCartModal() {
     state.detectedViaNfcUrl = false;
     localStorage.setItem(STORAGE_TABLE_KEY, state.tableCode);
     renderHeader();
-    connectRealtime();
+    startPolling({ resetBaseline: true });
     await refreshTableTab();
   });
 
@@ -1544,7 +1594,7 @@ function openTableModal() {
       state.justClosedMessage = false;
       localStorage.setItem(STORAGE_TABLE_KEY, state.tableCode);
       renderHeader();
-      connectRealtime();
+      startPolling({ resetBaseline: true });
       await refreshTableTab();
       closeModal('tableModal');
       showToast(`Local definido: ${btn.textContent.trim()}`);

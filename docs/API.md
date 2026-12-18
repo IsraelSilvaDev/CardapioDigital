@@ -1,6 +1,8 @@
 # API HTTP
 
-Base local: `http://localhost:3000`. Todas as respostas de API são JSON (`Content-Type: application/json; charset=utf-8`, `Cache-Control: no-store`), exceto o stream SSE.
+Base local: `http://localhost:3000` (em produção, `https://<seu-projeto>.vercel.app`). Todas as respostas de API são JSON (`Content-Type: application/json; charset=utf-8`, `Cache-Control: no-store`).
+
+**Sem eventos push:** a API não mantém SSE/WebSocket. Os front-ends descobrem alterações por **polling** nos endpoints de leitura (`GET /api/menu`, `GET /api/orders`, `GET /api/service-calls`, `GET /api/tables/overview`, `GET /api/tables/:code/tab` e `GET /api/metrics`): ≈5 s no cardápio do cliente e ≈3 s no painel, pausando quando a aba está oculta.
 
 Erros seguem o formato:
 
@@ -8,40 +10,27 @@ Erros seguem o formato:
 { "error": "Mensagem legível" }
 ```
 
-Códigos usados: `400` (validação), `403` (path traversal em estáticos), `404` (recurso/rota), `409` (conflito de estado: estabelecimento pausado, item indisponível, categoria com itens), `413` (corpo > 1 MB), `500` (erro interno).
+Códigos usados: `400` (validação), `403` (path traversal em estáticos), `404` (recurso/rota), `409` (conflito de estado: estabelecimento pausado, item indisponível, categoria com itens), `410` (rota SSE antiga desativada), `413` (corpo > 1 MB), `500` (erro interno ou `DATABASE_URL` ausente na Vercel).
 
 ## Sistema
 
 ### `GET /api/health`
 
 ```json
-{ "ok": true, "timestamp": "2026-12-17T12:00:00.000Z" }
+{ "ok": true, "driver": "postgres", "timestamp": "2026-12-17T12:00:00.000Z" }
 ```
 
-### `GET /api/events` (SSE)
+`driver` é `postgres` quando `DATABASE_URL` está configurada ou `sqlite` no fallback local.
 
-Abre stream `text/event-stream`. Query params opcionais:
+### `GET /api/events` (desativado)
 
-| Param     | Escopo     | Efeito                                                                 |
-| --------- | ---------- | ---------------------------------------------------------------------- |
-| `table`   | `table`    | Recebe eventos cujo `payload.table_code` seja igual à mesa, além de `menu:updated` |
-| `orderId` | `order`    | Recebe eventos cujo `payload.id` seja igual ao pedido                  |
-| (nenhum)  | `admin`    | Recebe todos os eventos                                                |
+Retorna `410 Gone`:
 
-Eventos emitidos:
+```json
+{ "error": "Eventos SSE foram desativados. Use polling nos endpoints /api/orders, /api/tables/overview e /api/service-calls." }
+```
 
-| Evento                    | Quando                                                   | Payload principal                          |
-| ------------------------- | -------------------------------------------------------- | ------------------------------------------ |
-| `connected`               | Ao conectar                                              | `{ "ok": true }`                           |
-| `menu:updated`            | Qualquer alteração em configurações/categorias/itens     | `{ type, settings?, item?, id? }`          |
-| `order:created`           | Novo pedido                                              | Objeto do pedido                           |
-| `order:updated`           | Mudança de status                                        | Objeto do pedido                           |
-| `service_call:created`    | Novo chamado                                             | Objeto do chamado                          |
-| `service_call:resolved`   | Chamado resolvido                                        | Objeto do chamado                          |
-| `table:closed`            | Conta da mesa fechada                                    | `{ table_code, ok, closed_orders, closed_total_cents, closed_at }` |
-| `feedback:created`        | Nova avaliação                                           | Objeto do feedback                         |
-
-Heartbeat: comentário `: ping` a cada 25 s.
+Os clientes atuais usam polling dos endpoints de leitura; a rota permanece apenas para sinalizar explicitamente a desativação do SSE.
 
 ## Cardápio e configurações
 
@@ -66,15 +55,15 @@ Atualiza parcialmente as configurações. Apenas as chaves abaixo são aceitas (
 | `order_mode`           | `kitchen` \| `whatsapp` \| `both`             | inválido vira `both`                  |
 | `is_open`              | booleano                                      | `Boolean(val)`                        |
 
-Retorna `{ settings }`. Emite `menu:updated`.
+Retorna `{ settings }`.
 
 ### `POST /api/categories`
 
-Corpo: `{ name (obrigatório), icon?, id?, sort_order? }`. Sem `id`, gera slug do nome (ou `cat-<timestamp>`). Retorna `201 { category }`. Emite `menu:updated`.
+Corpo: `{ name (obrigatório), icon?, id?, sort_order? }`. Sem `id`, gera slug do nome (ou `cat-<timestamp>`). Retorna `201 { category }`.
 
 ### `DELETE /api/categories/:id`
 
-Retorna `200 { ok: true }`. Se a categoria possuir itens, retorna `409`. Emite `menu:updated`.
+Retorna `200 { ok: true }`. Se a categoria possuir itens, retorna `409`.
 
 ### `POST /api/items`
 
@@ -100,19 +89,19 @@ Corpo (campos validados/normalizados):
 | `sort_order`    | número (padrão: próximo da categoria)                                      |
 | `id`            | opcional; sem ele, `<slug>-<4 hex>`                                       |
 
-Retorna `201 { item }`. Emite `menu:updated`.
+Retorna `201 { item }`.
 
 ### `PUT /api/items/:id`
 
-Mesmo corpo de criação; campos omitidos preservam o valor atual. Retorna `200 { item }` ou `404`. Emite `menu:updated`.
+Mesmo corpo de criação; campos omitidos preservam o valor atual. Retorna `200 { item }` ou `404`.
 
 ### `PATCH /api/items/:id/availability`
 
-Corpo opcional `{ available: boolean }`; se omitido, alterna o valor atual. Retorna `200 { item }`. Emite `menu:updated`.
+Corpo opcional `{ available: boolean }`; se omitido, alterna o valor atual. Retorna `200 { item }`.
 
 ### `DELETE /api/items/:id`
 
-Retorna `200 { ok: true }` ou `404`. Emite `menu:updated` com `type: 'item_deleted'`.
+Retorna `200 { ok: true }` ou `404`.
 
 ## Mesas e comandas
 
@@ -166,7 +155,7 @@ Retorna:
 { "ok": true, "closed_orders": 2, "closed_total_cents": 8480, "closed_at": "..." }
 ```
 
-Emite `table:closed`.
+Após o fechamento, `GET /api/tables/:code/tab` passa a retornar `bill_status: "empty"` e `orders: []`; o cliente detecta a mudança no próximo ciclo de polling.
 
 ## Pedidos
 
@@ -205,10 +194,10 @@ Regras:
 - Taxa de serviço = `round(subtotal × service_fee_percent / 100)` quando `include_service_fee !== false`.
 - `channel`: `whatsapp` ou `kitchen` (padrão).
 - `table_code` é normalizado; vazio vira `BALCAO`.
-- Numeração `order_number` é sequencial a partir de 101 (máximo existente + 1 dentro de transação).
+- Numeração `order_number` é sequencial a partir de 101 (PostgreSQL: `nextval('order_number_seq')`; SQLite: `MAX(order_number) + 1` dentro de transação), sem duplicatas mesmo com pedidos concorrentes.
 - Campos de texto têm limites: cliente 80, observação geral 500, observação do item 300.
 
-Retorna `201 { order }`. Emite `order:created`.
+Retorna `201 { order }`. O painel detecta o novo pedido no próximo ciclo de polling.
 
 ### `GET /api/orders`
 
@@ -220,7 +209,7 @@ Retorna `{ order }` ou `404`.
 
 ### `PATCH /api/orders/:id/status`
 
-Corpo: `{ "status": "received" | "preparing" | "ready" | "delivered" | "cancelled" }`. Retorna `200 { order }` ou `400`/`404`. Emite `order:updated`.
+Corpo: `{ "status": "received" | "preparing" | "ready" | "delivered" | "cancelled" }`. Retorna `200 { order }` ou `400`/`404`. O cliente acompanha a mudança via `GET /api/tables/:code/tab` (ou `GET /api/orders/:id`) no próximo ciclo de polling.
 
 ## Atendimento (chamados)
 
@@ -244,7 +233,7 @@ Corpo:
 - `split_ways`: inteiro 1–20.
 - Quando `call_type === 'bill'`, atualiza os pedidos abertos da mesa para `bill_status = 'requested'` com forma de pagamento e divisões.
 
-Retorna `201 { call }`. Emite `service_call:created`.
+Retorna `201 { call }`. O painel detecta o chamado pendente em `GET /api/service-calls?status=pending` no próximo ciclo de polling.
 
 ### `GET /api/service-calls`
 
@@ -252,7 +241,7 @@ Query `status` (padrão `pending`). Com `all`, retorna os 60 mais recentes; caso
 
 ### `PATCH /api/service-calls/:id/resolve`
 
-Marca como `resolved` e preenche `resolved_at`. Retorna `200 { call }` ou `404`. Emite `service_call:resolved`.
+Marca como `resolved` e preenche `resolved_at`. Retorna `200 { call }` ou `404`. O cliente percebe a resolução quando o chamado some de `pending_calls` em `GET /api/tables/:code/tab`.
 
 ## Feedback e métricas
 
@@ -264,7 +253,7 @@ Corpo: `{ table_code, rating, comment? }`.
 - `comment`: até 400 caracteres.
 - `table_code` vazio vira `BALCAO`.
 
-Retorna `201 { feedback }`. Emite `feedback:created`.
+Retorna `201 { feedback }`. Métricas e avaliações recentes ficam disponíveis em `GET /api/metrics`.
 
 ### `GET /api/metrics`
 
@@ -294,3 +283,5 @@ Retorna `201 { feedback }`. Emite `feedback:created`.
 | `/styles/*`, `/js/*`         | Arquivos correspondentes em `public/` |
 
 HTML é servido com `Cache-Control: no-cache`; demais assets com `public, max-age=300`. Caminhos fora de `public/` retornam `403`; arquivos inexistentes retornam `404`.
+
+Em produção na Vercel, `vercel.json` publica `public/` como estáticos (com rewrites de `/mesa/:path*`, `/painel` e `/admin` para os HTMLs) e encaminha `/api/*` para a função `api/index.js`, que restaura o caminho original antes de entregar a requisição a `createApp()`.

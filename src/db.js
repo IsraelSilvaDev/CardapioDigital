@@ -1,6 +1,10 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { DatabaseSync } from 'node:sqlite';
+import { fileURLToPath } from 'node:url';
+import pg from 'pg';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const DEFAULT_SQLITE_PATH = path.resolve(__dirname, '../data/cardapio.db');
 
 const DEFAULT_SETTINGS = {
   restaurant_name: 'Bistrô da Praça',
@@ -379,120 +383,252 @@ const SEED_ITEMS = [
   }
 ];
 
-export function initDatabase(dbPath) {
+const SEED_TABLES = [
+  ['01', 'Mesa 01 - Salão'],
+  ['02', 'Mesa 02 - Salão'],
+  ['03', 'Mesa 03 - Varanda'],
+  ['04', 'Mesa 04 - Varanda'],
+  ['05', 'Mesa 05 - Janela'],
+  ['BALCAO', 'Balcão / Retirada']
+];
+
+const SQLITE_SCHEMA_SQL = `
+  CREATE TABLE IF NOT EXISTS settings (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+  );
+
+  CREATE TABLE IF NOT EXISTS categories (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    icon TEXT NOT NULL DEFAULT '🍽️',
+    sort_order INTEGER NOT NULL DEFAULT 0
+  );
+
+  CREATE TABLE IF NOT EXISTS items (
+    id TEXT PRIMARY KEY,
+    category_id TEXT NOT NULL,
+    name TEXT NOT NULL,
+    description TEXT NOT NULL DEFAULT '',
+    ingredients TEXT NOT NULL DEFAULT '',
+    allergens TEXT NOT NULL DEFAULT '',
+    price_cents INTEGER NOT NULL,
+    prep_time_min INTEGER NOT NULL DEFAULT 15,
+    tags_json TEXT NOT NULL DEFAULT '[]',
+    quick_notes_json TEXT NOT NULL DEFAULT '[]',
+    modifiers_json TEXT NOT NULL DEFAULT '[]',
+    image_key TEXT NOT NULL DEFAULT 'burger',
+    image_url TEXT NOT NULL DEFAULT '',
+    serves_label TEXT NOT NULL DEFAULT '',
+    available INTEGER NOT NULL DEFAULT 1,
+    featured INTEGER NOT NULL DEFAULT 0,
+    sort_order INTEGER NOT NULL DEFAULT 0,
+    FOREIGN KEY (category_id) REFERENCES categories(id) ON DELETE CASCADE
+  );
+
+  CREATE TABLE IF NOT EXISTS orders (
+    id TEXT PRIMARY KEY,
+    order_number INTEGER NOT NULL,
+    table_code TEXT NOT NULL,
+    customer_name TEXT NOT NULL DEFAULT '',
+    general_notes TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'received',
+    bill_status TEXT NOT NULL DEFAULT 'open',
+    payment_method TEXT NOT NULL DEFAULT '',
+    split_ways INTEGER NOT NULL DEFAULT 1,
+    subtotal_cents INTEGER NOT NULL,
+    service_fee_cents INTEGER NOT NULL DEFAULT 0,
+    total_cents INTEGER NOT NULL,
+    channel TEXT NOT NULL DEFAULT 'kitchen',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    closed_at TEXT NOT NULL DEFAULT ''
+  );
+
+  CREATE TABLE IF NOT EXISTS order_items (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    order_id TEXT NOT NULL,
+    item_id TEXT NOT NULL,
+    item_name TEXT NOT NULL,
+    quantity INTEGER NOT NULL,
+    unit_price_cents INTEGER NOT NULL,
+    modifiers_json TEXT NOT NULL DEFAULT '[]',
+    notes TEXT NOT NULL DEFAULT '',
+    is_allergy INTEGER NOT NULL DEFAULT 0,
+    line_total_cents INTEGER NOT NULL,
+    FOREIGN KEY (order_id) REFERENCES orders(id) ON DELETE CASCADE
+  );
+
+  CREATE TABLE IF NOT EXISTS tables_nfc (
+    code TEXT PRIMARY KEY,
+    label TEXT NOT NULL,
+    created_at TEXT NOT NULL
+  );
+
+  CREATE TABLE IF NOT EXISTS service_calls (
+    id TEXT PRIMARY KEY,
+    table_code TEXT NOT NULL,
+    call_type TEXT NOT NULL DEFAULT 'waiter',
+    reason TEXT NOT NULL DEFAULT '',
+    payment_method TEXT NOT NULL DEFAULT '',
+    split_ways INTEGER NOT NULL DEFAULT 1,
+    status TEXT NOT NULL DEFAULT 'pending',
+    created_at TEXT NOT NULL,
+    resolved_at TEXT NOT NULL DEFAULT ''
+  );
+
+  CREATE TABLE IF NOT EXISTS feedback (
+    id TEXT PRIMARY KEY,
+    table_code TEXT NOT NULL,
+    rating INTEGER NOT NULL,
+    comment TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL
+  );
+`;
+
+const POSTGRES_SCHEMA_SQL = `
+  CREATE TABLE IF NOT EXISTS settings (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+  );
+
+  CREATE TABLE IF NOT EXISTS categories (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    icon TEXT NOT NULL DEFAULT '🍽️',
+    sort_order INTEGER NOT NULL DEFAULT 0
+  );
+
+  CREATE TABLE IF NOT EXISTS items (
+    id TEXT PRIMARY KEY,
+    category_id TEXT NOT NULL REFERENCES categories(id) ON DELETE CASCADE,
+    name TEXT NOT NULL,
+    description TEXT NOT NULL DEFAULT '',
+    ingredients TEXT NOT NULL DEFAULT '',
+    allergens TEXT NOT NULL DEFAULT '',
+    price_cents INTEGER NOT NULL,
+    prep_time_min INTEGER NOT NULL DEFAULT 15,
+    tags_json JSONB NOT NULL DEFAULT '[]'::jsonb,
+    quick_notes_json JSONB NOT NULL DEFAULT '[]'::jsonb,
+    modifiers_json JSONB NOT NULL DEFAULT '[]'::jsonb,
+    image_key TEXT NOT NULL DEFAULT 'burger',
+    image_url TEXT NOT NULL DEFAULT '',
+    serves_label TEXT NOT NULL DEFAULT '',
+    available BOOLEAN NOT NULL DEFAULT TRUE,
+    featured BOOLEAN NOT NULL DEFAULT FALSE,
+    sort_order INTEGER NOT NULL DEFAULT 0
+  );
+
+  CREATE TABLE IF NOT EXISTS orders (
+    id TEXT PRIMARY KEY,
+    order_number INTEGER NOT NULL UNIQUE,
+    table_code TEXT NOT NULL,
+    customer_name TEXT NOT NULL DEFAULT '',
+    general_notes TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'received',
+    bill_status TEXT NOT NULL DEFAULT 'open',
+    payment_method TEXT NOT NULL DEFAULT '',
+    split_ways INTEGER NOT NULL DEFAULT 1,
+    subtotal_cents INTEGER NOT NULL,
+    service_fee_cents INTEGER NOT NULL DEFAULT 0,
+    total_cents INTEGER NOT NULL,
+    channel TEXT NOT NULL DEFAULT 'kitchen',
+    created_at TIMESTAMPTZ NOT NULL,
+    updated_at TIMESTAMPTZ NOT NULL,
+    closed_at TIMESTAMPTZ
+  );
+
+  CREATE TABLE IF NOT EXISTS order_items (
+    id BIGINT GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY,
+    order_id TEXT NOT NULL REFERENCES orders(id) ON DELETE CASCADE,
+    item_id TEXT NOT NULL,
+    item_name TEXT NOT NULL,
+    quantity INTEGER NOT NULL,
+    unit_price_cents INTEGER NOT NULL,
+    modifiers_json JSONB NOT NULL DEFAULT '[]'::jsonb,
+    notes TEXT NOT NULL DEFAULT '',
+    is_allergy BOOLEAN NOT NULL DEFAULT FALSE,
+    line_total_cents INTEGER NOT NULL
+  );
+
+  CREATE TABLE IF NOT EXISTS tables_nfc (
+    code TEXT PRIMARY KEY,
+    label TEXT NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL
+  );
+
+  CREATE TABLE IF NOT EXISTS service_calls (
+    id TEXT PRIMARY KEY,
+    table_code TEXT NOT NULL,
+    call_type TEXT NOT NULL DEFAULT 'waiter',
+    reason TEXT NOT NULL DEFAULT '',
+    payment_method TEXT NOT NULL DEFAULT '',
+    split_ways INTEGER NOT NULL DEFAULT 1,
+    status TEXT NOT NULL DEFAULT 'pending',
+    created_at TIMESTAMPTZ NOT NULL,
+    resolved_at TIMESTAMPTZ
+  );
+
+  CREATE TABLE IF NOT EXISTS feedback (
+    id TEXT PRIMARY KEY,
+    table_code TEXT NOT NULL,
+    rating INTEGER NOT NULL,
+    comment TEXT NOT NULL DEFAULT '',
+    created_at TIMESTAMPTZ NOT NULL
+  );
+
+  CREATE SEQUENCE IF NOT EXISTS order_number_seq START WITH 101;
+
+  CREATE INDEX IF NOT EXISTS idx_items_category ON items(category_id);
+  CREATE INDEX IF NOT EXISTS idx_orders_table ON orders(table_code);
+  CREATE INDEX IF NOT EXISTS idx_orders_created ON orders(created_at DESC);
+  CREATE INDEX IF NOT EXISTS idx_order_items_order ON order_items(order_id);
+  CREATE INDEX IF NOT EXISTS idx_service_calls_status ON service_calls(status);
+  CREATE INDEX IF NOT EXISTS idx_service_calls_table ON service_calls(table_code);
+`;
+
+export async function initDatabase({ dbPath, databaseUrl } = {}) {
+  const explicitUrl = databaseUrl === undefined ? '' : String(databaseUrl || '').trim();
+  if (explicitUrl) {
+    return initPostgres(explicitUrl);
+  }
+
+  // Um dbPath explícito (testes, CLI ou DB_PATH) força SQLite local e evita
+  // que uma DATABASE_URL exportada no shell altere a suíte de testes.
+  if (dbPath !== undefined) {
+    return initSqlite(dbPath || DEFAULT_SQLITE_PATH);
+  }
+
+  const envUrl = String(process.env.DATABASE_URL || '').trim();
+  if (envUrl) {
+    return initPostgres(envUrl);
+  }
+  return initSqlite(DEFAULT_SQLITE_PATH);
+}
+
+async function initSqlite(dbPath) {
+  const { DatabaseSync } = await import('node:sqlite');
   const dir = path.dirname(dbPath);
   if (!fs.existsSync(dir)) {
     fs.mkdirSync(dir, { recursive: true });
   }
 
-  const db = new DatabaseSync(dbPath);
-  db.exec('PRAGMA journal_mode = WAL;');
-  db.exec('PRAGMA foreign_keys = ON;');
+  const raw = new DatabaseSync(dbPath);
+  raw.exec('PRAGMA journal_mode = WAL;');
+  raw.exec('PRAGMA foreign_keys = ON;');
+  raw.exec(SQLITE_SCHEMA_SQL);
+  runSqliteMigrations(raw);
 
-  db.exec(`
-    CREATE TABLE IF NOT EXISTS settings (
-      key TEXT PRIMARY KEY,
-      value TEXT NOT NULL
-    );
-
-    CREATE TABLE IF NOT EXISTS categories (
-      id TEXT PRIMARY KEY,
-      name TEXT NOT NULL,
-      icon TEXT NOT NULL DEFAULT '🍽️',
-      sort_order INTEGER NOT NULL DEFAULT 0
-    );
-
-    CREATE TABLE IF NOT EXISTS items (
-      id TEXT PRIMARY KEY,
-      category_id TEXT NOT NULL,
-      name TEXT NOT NULL,
-      description TEXT NOT NULL DEFAULT '',
-      ingredients TEXT NOT NULL DEFAULT '',
-      allergens TEXT NOT NULL DEFAULT '',
-      price_cents INTEGER NOT NULL,
-      prep_time_min INTEGER NOT NULL DEFAULT 15,
-      tags_json TEXT NOT NULL DEFAULT '[]',
-      quick_notes_json TEXT NOT NULL DEFAULT '[]',
-      modifiers_json TEXT NOT NULL DEFAULT '[]',
-      image_key TEXT NOT NULL DEFAULT 'burger',
-      image_url TEXT NOT NULL DEFAULT '',
-      serves_label TEXT NOT NULL DEFAULT '',
-      available INTEGER NOT NULL DEFAULT 1,
-      featured INTEGER NOT NULL DEFAULT 0,
-      sort_order INTEGER NOT NULL DEFAULT 0,
-      FOREIGN KEY (category_id) REFERENCES categories(id) ON DELETE CASCADE
-    );
-
-    CREATE TABLE IF NOT EXISTS orders (
-      id TEXT PRIMARY KEY,
-      order_number INTEGER NOT NULL,
-      table_code TEXT NOT NULL,
-      customer_name TEXT NOT NULL DEFAULT '',
-      general_notes TEXT NOT NULL DEFAULT '',
-      status TEXT NOT NULL DEFAULT 'received',
-      bill_status TEXT NOT NULL DEFAULT 'open',
-      payment_method TEXT NOT NULL DEFAULT '',
-      split_ways INTEGER NOT NULL DEFAULT 1,
-      subtotal_cents INTEGER NOT NULL,
-      service_fee_cents INTEGER NOT NULL DEFAULT 0,
-      total_cents INTEGER NOT NULL,
-      channel TEXT NOT NULL DEFAULT 'kitchen',
-      created_at TEXT NOT NULL,
-      updated_at TEXT NOT NULL,
-      closed_at TEXT NOT NULL DEFAULT ''
-    );
-
-    CREATE TABLE IF NOT EXISTS order_items (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
-      order_id TEXT NOT NULL,
-      item_id TEXT NOT NULL,
-      item_name TEXT NOT NULL,
-      quantity INTEGER NOT NULL,
-      unit_price_cents INTEGER NOT NULL,
-      modifiers_json TEXT NOT NULL DEFAULT '[]',
-      notes TEXT NOT NULL DEFAULT '',
-      is_allergy INTEGER NOT NULL DEFAULT 0,
-      line_total_cents INTEGER NOT NULL,
-      FOREIGN KEY (order_id) REFERENCES orders(id) ON DELETE CASCADE
-    );
-
-    CREATE TABLE IF NOT EXISTS tables_nfc (
-      code TEXT PRIMARY KEY,
-      label TEXT NOT NULL,
-      created_at TEXT NOT NULL
-    );
-
-    CREATE TABLE IF NOT EXISTS service_calls (
-      id TEXT PRIMARY KEY,
-      table_code TEXT NOT NULL,
-      call_type TEXT NOT NULL DEFAULT 'waiter',
-      reason TEXT NOT NULL DEFAULT '',
-      payment_method TEXT NOT NULL DEFAULT '',
-      split_ways INTEGER NOT NULL DEFAULT 1,
-      status TEXT NOT NULL DEFAULT 'pending',
-      created_at TEXT NOT NULL,
-      resolved_at TEXT NOT NULL DEFAULT ''
-    );
-
-    CREATE TABLE IF NOT EXISTS feedback (
-      id TEXT PRIMARY KEY,
-      table_code TEXT NOT NULL,
-      rating INTEGER NOT NULL,
-      comment TEXT NOT NULL DEFAULT '',
-      created_at TEXT NOT NULL
-    );
-  `);
-
-  runMigrations(db);
-  seedInitialData(db);
+  const db = makeSqliteAdapter(raw);
+  await seedInitialData(db);
   return db;
 }
 
-function runMigrations(db) {
+function runSqliteMigrations(raw) {
   const ensureColumn = (table, column, definition) => {
-    const cols = db.prepare(`PRAGMA table_info(${table})`).all();
+    const cols = raw.prepare(`PRAGMA table_info(${table})`).all();
     if (!cols.some((c) => c.name === column)) {
-      db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
+      raw.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
     }
   };
 
@@ -504,74 +640,277 @@ function runMigrations(db) {
   ensureColumn('order_items', 'is_allergy', 'INTEGER NOT NULL DEFAULT 0');
 }
 
-function seedInitialData(db) {
-  const existingSetting = db.prepare('SELECT COUNT(*) AS count FROM settings').get();
-  if (existingSetting.count === 0) {
-    const insertSetting = db.prepare('INSERT INTO settings (key, value) VALUES (?, ?)');
+function normalizeSqliteParams(params = []) {
+  return params.map((p) => {
+    if (p === undefined) return null;
+    if (typeof p === 'boolean') return p ? 1 : 0;
+    return p;
+  });
+}
+
+function makeSqliteAdapter(raw) {
+  const all = async (sql, params = []) => raw.prepare(sql).all(...normalizeSqliteParams(params));
+  const get = async (sql, params = []) => raw.prepare(sql).get(...normalizeSqliteParams(params));
+  const run = async (sql, params = []) => {
+    const result = raw.prepare(sql).run(...normalizeSqliteParams(params));
+    return { changes: Number(result.changes || 0) };
+  };
+  const nextOrderNumber = async () => {
+    const row = raw.prepare('SELECT COALESCE(MAX(order_number), 100) AS m FROM orders').get();
+    return Number(row.m) + 1;
+  };
+
+  let transactionQueue = Promise.resolve();
+
+  const executeTransaction = async (fn) => {
+    raw.exec('BEGIN IMMEDIATE');
+    const tx = {
+      all,
+      get,
+      run,
+      query: async (sql, params = []) => ({ rows: await all(sql, params) }),
+      nextOrderNumber
+    };
+    try {
+      const result = await fn(tx);
+      raw.exec('COMMIT');
+      return result;
+    } catch (err) {
+      try {
+        raw.exec('ROLLBACK');
+      } catch {
+        // already rolled back
+      }
+      throw err;
+    }
+  };
+
+  const db = {
+    driver: 'sqlite',
+    all,
+    get,
+    run,
+    query: async (sql, params = []) => ({ rows: await all(sql, params) }),
+    nextOrderNumber,
+    transaction(fn) {
+      const next = transactionQueue.then(
+        () => executeTransaction(fn),
+        () => executeTransaction(fn)
+      );
+      transactionQueue = next.catch(() => {});
+      return next;
+    },
+    async close() {
+      raw.close();
+    }
+  };
+
+  return db;
+}
+
+async function initPostgres(connectionString) {
+  const { Pool } = pg;
+
+  const isLocal = /localhost|127\.0\.0\.1|\[::1\]/.test(connectionString);
+  const poolConfig = {
+    connectionString,
+    max: 5,
+    idleTimeoutMillis: 10000,
+    connectionTimeoutMillis: 15000,
+    // Em serverless (Vercel) não queremos sockets ociosos segurando o processo.
+    allowExitOnIdle: true
+  };
+  if (!isLocal) {
+    // Supabase exige SSL no pooler; o certificado é aceito sem validação estrita
+    // para evitar falhas em ambientes serverless.
+    poolConfig.ssl = { rejectUnauthorized: false };
+  }
+
+  const pool = new Pool(poolConfig);
+  pool.on('error', (err) => {
+    console.error('[db] erro em cliente ocioso do Postgres:', err.message);
+  });
+
+  await pool.query('SELECT 1');
+
+  // Em cold starts, só executa o DDL completo se o schema ainda não existir.
+  const schemaCheck = await pool.query(
+    "SELECT to_regclass('public.orders') AS orders_table, to_regclass('public.order_number_seq') AS order_seq"
+  );
+  if (!schemaCheck.rows[0]?.orders_table || !schemaCheck.rows[0]?.order_seq) {
+    await pool.query(POSTGRES_SCHEMA_SQL);
+  }
+
+  const db = makePgAdapter(pool);
+  await seedInitialData(db);
+  await syncOrderNumberSequence(pool);
+  return db;
+}
+
+function toPgSql(sql) {
+  let out = '';
+  let placeholderIndex = 0;
+  let inSingleQuote = false;
+
+  for (let i = 0; i < sql.length; i += 1) {
+    const ch = sql[i];
+    if (ch === "'") {
+      if (inSingleQuote && sql[i + 1] === "'") {
+        out += "''";
+        i += 1;
+        continue;
+      }
+      inSingleQuote = !inSingleQuote;
+      out += ch;
+      continue;
+    }
+    if (ch === '?' && !inSingleQuote) {
+      placeholderIndex += 1;
+      out += `$${placeholderIndex}`;
+      continue;
+    }
+    out += ch;
+  }
+  return out;
+}
+
+function makePgAdapter(pool) {
+  const makeExecutor = (client) => ({
+    async all(sql, params = []) {
+      const result = await client.query(toPgSql(sql), params);
+      return result.rows;
+    },
+    async get(sql, params = []) {
+      const result = await client.query(toPgSql(sql), params);
+      return result.rows[0];
+    },
+    async run(sql, params = []) {
+      const result = await client.query(toPgSql(sql), params);
+      return { changes: result.rowCount || 0 };
+    },
+    async query(sql, params = []) {
+      return client.query(toPgSql(sql), params);
+    },
+    async nextOrderNumber() {
+      const result = await client.query("SELECT nextval('order_number_seq') AS n");
+      return Number(result.rows[0].n);
+    }
+  });
+
+  const executor = makeExecutor(pool);
+
+  return {
+    driver: 'postgres',
+    ...executor,
+    async transaction(fn) {
+      const client = await pool.connect();
+      try {
+        await client.query('BEGIN');
+        const result = await fn(makeExecutor(client));
+        await client.query('COMMIT');
+        return result;
+      } catch (err) {
+        try {
+          await client.query('ROLLBACK');
+        } catch {
+          // already rolled back
+        }
+        throw err;
+      } finally {
+        client.release();
+      }
+    },
+    async close() {
+      await pool.end();
+    }
+  };
+}
+
+async function syncOrderNumberSequence(pool) {
+  const seq = await pool.query('SELECT last_value, is_called FROM order_number_seq');
+  const lastValue = Number(seq.rows[0]?.last_value || 0);
+  const isCalled = Boolean(seq.rows[0]?.is_called);
+
+  const maxRow = await pool.query('SELECT COALESCE(MAX(order_number), 0) AS max FROM orders');
+  const max = Number(maxRow.rows[0]?.max || 0);
+  if (max <= 0) return;
+
+  // O próximo nextval será lastValue + 1 (se já chamada) ou lastValue (se nova).
+  // Só avançamos a sequência para nunca colidir com pedidos importados/manuais.
+  const nextValue = isCalled ? lastValue + 1 : lastValue;
+  if (nextValue <= max) {
+    await pool.query("SELECT setval('order_number_seq', $1, true)", [max]);
+  }
+}
+
+async function seedInitialData(db) {
+  const settingsCount = await db.get('SELECT COUNT(*) AS count FROM settings');
+  if (Number(settingsCount.count) === 0) {
     for (const [key, value] of Object.entries(DEFAULT_SETTINGS)) {
-      insertSetting.run(key, JSON.stringify(value));
-    }
-  }
-
-  const existingCategories = db.prepare('SELECT COUNT(*) AS count FROM categories').get();
-  if (existingCategories.count === 0) {
-    const insertCat = db.prepare('INSERT INTO categories (id, name, icon, sort_order) VALUES (?, ?, ?, ?)');
-    for (const cat of SEED_CATEGORIES) {
-      insertCat.run(cat.id, cat.name, cat.icon, cat.sort_order);
-    }
-  }
-
-  const existingItems = db.prepare('SELECT COUNT(*) AS count FROM items').get();
-  if (existingItems.count === 0) {
-    const insertItem = db.prepare(`
-      INSERT INTO items (
-        id, category_id, name, description, ingredients, allergens,
-        price_cents, prep_time_min, tags_json, quick_notes_json,
-        modifiers_json, image_key, image_url, serves_label, available, featured, sort_order
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    `);
-    for (const item of SEED_ITEMS) {
-      insertItem.run(
-        item.id,
-        item.category_id,
-        item.name,
-        item.description,
-        item.ingredients,
-        item.allergens,
-        item.price_cents,
-        item.prep_time_min,
-        JSON.stringify(item.tags),
-        JSON.stringify(item.quick_notes),
-        JSON.stringify(item.modifiers),
-        item.image_key,
-        item.image_url,
-        item.serves_label || '',
-        item.available,
-        item.featured,
-        item.sort_order
+      await db.run(
+        'INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO NOTHING',
+        [key, JSON.stringify(value)]
       );
     }
   }
 
-  const existingTables = db.prepare('SELECT COUNT(*) AS count FROM tables_nfc').get();
-  if (existingTables.count === 0) {
-    const insertTable = db.prepare('INSERT INTO tables_nfc (code, label, created_at) VALUES (?, ?, ?)');
+  const categoriesCount = await db.get('SELECT COUNT(*) AS count FROM categories');
+  if (Number(categoriesCount.count) === 0) {
+    for (const cat of SEED_CATEGORIES) {
+      await db.run(
+        'INSERT INTO categories (id, name, icon, sort_order) VALUES (?, ?, ?, ?) ON CONFLICT(id) DO NOTHING',
+        [cat.id, cat.name, cat.icon, cat.sort_order]
+      );
+    }
+  }
+
+  const itemsCount = await db.get('SELECT COUNT(*) AS count FROM items');
+  if (Number(itemsCount.count) === 0) {
+    for (const item of SEED_ITEMS) {
+      await db.run(
+        `INSERT INTO items (
+          id, category_id, name, description, ingredients, allergens,
+          price_cents, prep_time_min, tags_json, quick_notes_json,
+          modifiers_json, image_key, image_url, serves_label, available, featured, sort_order
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(id) DO NOTHING`,
+        [
+          item.id,
+          item.category_id,
+          item.name,
+          item.description,
+          item.ingredients,
+          item.allergens,
+          item.price_cents,
+          item.prep_time_min,
+          JSON.stringify(item.tags),
+          JSON.stringify(item.quick_notes),
+          JSON.stringify(item.modifiers),
+          item.image_key,
+          item.image_url,
+          item.serves_label || '',
+          Boolean(item.available),
+          Boolean(item.featured),
+          item.sort_order
+        ]
+      );
+    }
+  }
+
+  const tablesCount = await db.get('SELECT COUNT(*) AS count FROM tables_nfc');
+  if (Number(tablesCount.count) === 0) {
     const now = new Date().toISOString();
-    for (const [code, label] of [
-      ['01', 'Mesa 01 - Salão'],
-      ['02', 'Mesa 02 - Salão'],
-      ['03', 'Mesa 03 - Varanda'],
-      ['04', 'Mesa 04 - Varanda'],
-      ['05', 'Mesa 05 - Janela'],
-      ['BALCAO', 'Balcão / Retirada']
-    ]) {
-      insertTable.run(code, label, now);
+    for (const [code, label] of SEED_TABLES) {
+      await db.run(
+        'INSERT INTO tables_nfc (code, label, created_at) VALUES (?, ?, ?) ON CONFLICT(code) DO NOTHING',
+        [code, label, now]
+      );
     }
   }
 }
 
-export function getSettings(db) {
-  const rows = db.prepare('SELECT key, value FROM settings').all();
+export async function getSettings(db) {
+  const rows = await db.all('SELECT key, value FROM settings');
   const result = { ...DEFAULT_SETTINGS };
   for (const row of rows) {
     try {
@@ -583,7 +922,7 @@ export function getSettings(db) {
   return result;
 }
 
-export function updateSettings(db, patch) {
+export async function updateSettings(db, patch) {
   const allowed = new Set([
     'restaurant_name',
     'tagline',
@@ -592,10 +931,7 @@ export function updateSettings(db, patch) {
     'order_mode',
     'is_open'
   ]);
-  const upsert = db.prepare(`
-    INSERT INTO settings (key, value) VALUES (?, ?)
-    ON CONFLICT(key) DO UPDATE SET value = excluded.value
-  `);
+
   for (const [key, val] of Object.entries(patch || {})) {
     if (!allowed.has(key)) continue;
     let normalized = val;
@@ -609,7 +945,11 @@ export function updateSettings(db, patch) {
     } else {
       normalized = String(val ?? '').trim();
     }
-    upsert.run(key, JSON.stringify(normalized));
+    await db.run(
+      `INSERT INTO settings (key, value) VALUES (?, ?)
+       ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
+      [key, JSON.stringify(normalized)]
+    );
   }
   return getSettings(db);
 }
@@ -623,8 +963,8 @@ export function hydrateItem(row) {
     description: row.description,
     ingredients: row.ingredients,
     allergens: row.allergens,
-    price_cents: row.price_cents,
-    prep_time_min: row.prep_time_min,
+    price_cents: Number(row.price_cents),
+    prep_time_min: Number(row.prep_time_min),
     tags: safeJsonParse(row.tags_json, []),
     quick_notes: safeJsonParse(row.quick_notes_json, []),
     modifiers: safeJsonParse(row.modifiers_json, []),
@@ -633,7 +973,7 @@ export function hydrateItem(row) {
     serves_label: row.serves_label || '',
     available: Boolean(row.available),
     featured: Boolean(row.featured),
-    sort_order: row.sort_order
+    sort_order: Number(row.sort_order)
   };
 }
 
@@ -641,36 +981,71 @@ export function hydrateOrder(orderRow, itemRows) {
   if (!orderRow) return null;
   return {
     id: orderRow.id,
-    order_number: orderRow.order_number,
+    order_number: Number(orderRow.order_number),
     table_code: orderRow.table_code,
     customer_name: orderRow.customer_name,
     general_notes: orderRow.general_notes,
     status: orderRow.status,
     bill_status: orderRow.bill_status || 'open',
     payment_method: orderRow.payment_method || '',
-    split_ways: orderRow.split_ways || 1,
-    subtotal_cents: orderRow.subtotal_cents,
-    service_fee_cents: orderRow.service_fee_cents,
-    total_cents: orderRow.total_cents,
+    split_ways: Number(orderRow.split_ways || 1),
+    subtotal_cents: Number(orderRow.subtotal_cents),
+    service_fee_cents: Number(orderRow.service_fee_cents),
+    total_cents: Number(orderRow.total_cents),
     channel: orderRow.channel,
-    created_at: orderRow.created_at,
-    updated_at: orderRow.updated_at,
-    closed_at: orderRow.closed_at || '',
+    created_at: toIsoString(orderRow.created_at),
+    updated_at: toIsoString(orderRow.updated_at),
+    closed_at: toIsoString(orderRow.closed_at),
     items: (itemRows || []).map((r) => ({
-      id: r.id,
+      id: Number(r.id),
       item_id: r.item_id,
       item_name: r.item_name,
-      quantity: r.quantity,
-      unit_price_cents: r.unit_price_cents,
+      quantity: Number(r.quantity),
+      unit_price_cents: Number(r.unit_price_cents),
       modifiers: safeJsonParse(r.modifiers_json, []),
       notes: r.notes,
       is_allergy: Boolean(r.is_allergy),
-      line_total_cents: r.line_total_cents
+      line_total_cents: Number(r.line_total_cents)
     }))
   };
 }
 
+export function hydrateServiceCall(row) {
+  if (!row) return null;
+  return {
+    ...row,
+    split_ways: Number(row.split_ways || 1),
+    created_at: toIsoString(row.created_at),
+    resolved_at: toIsoString(row.resolved_at)
+  };
+}
+
+export function hydrateFeedback(row) {
+  if (!row) return null;
+  return {
+    ...row,
+    rating: Number(row.rating),
+    created_at: toIsoString(row.created_at)
+  };
+}
+
+export function hydrateTable(row) {
+  if (!row) return null;
+  return {
+    ...row,
+    created_at: toIsoString(row.created_at)
+  };
+}
+
+function toIsoString(value) {
+  if (!value) return '';
+  if (value instanceof Date) return value.toISOString();
+  return String(value);
+}
+
 function safeJsonParse(raw, fallback) {
+  if (raw === null || raw === undefined) return fallback;
+  if (typeof raw !== 'string') return raw;
   try {
     return JSON.parse(raw);
   } catch {

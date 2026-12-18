@@ -25,8 +25,12 @@ const state = {
   metrics: null,
   draftModifiers: [],
   nfcBaseUrl: window.location.origin,
-  eventSource: null
+  pollTimer: null,
+  pollInFlight: false,
+  pollBaseline: null
 };
+
+const ADMIN_POLL_INTERVAL_MS = 3000;
 
 const els = {
   adminRestaurantTitle: document.getElementById('adminRestaurantTitle'),
@@ -71,13 +75,16 @@ async function init() {
   els.nfcBaseUrlInput.value = state.nfcBaseUrl;
   await refreshAllData();
   renderAll();
-  connectRealtime();
+  startPolling();
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden) pollAdminData();
+  });
   setInterval(() => {
     if (state.activeTab === 'orders') renderOrders();
   }, 30000);
 }
 
-async function refreshAllData() {
+async function fetchAdminData() {
   const [menuData, ordersData, callsData, tablesData, metricsData] = await Promise.all([
     api.getMenu(),
     api.getOrders(),
@@ -85,14 +92,64 @@ async function refreshAllData() {
     api.getTablesOverview(),
     api.getMetrics()
   ]);
-  state.settings = menuData.settings;
-  state.categories = menuData.categories;
-  state.items = menuData.items;
-  state.tables = menuData.tables || [];
-  state.orders = ordersData.orders || [];
-  state.serviceCalls = callsData.calls || [];
-  state.tablesOverview = tablesData.tables || [];
-  state.metrics = metricsData;
+  return {
+    settings: menuData.settings,
+    categories: menuData.categories,
+    items: menuData.items,
+    tables: menuData.tables || [],
+    orders: ordersData.orders || [],
+    calls: callsData.calls || [],
+    tablesOverview: tablesData.tables || [],
+    metrics: metricsData
+  };
+}
+
+function applyAdminData(data) {
+  state.settings = data.settings;
+  state.categories = data.categories;
+  state.items = data.items;
+  state.tables = data.tables;
+  state.orders = data.orders;
+  state.serviceCalls = data.calls;
+  state.tablesOverview = data.tablesOverview;
+  state.metrics = data.metrics;
+}
+
+function menuDataSignature(data) {
+  return JSON.stringify({
+    settings: data.settings,
+    categories: data.categories,
+    items: data.items,
+    tables: data.tables || []
+  });
+}
+
+function captureAdminBaseline(data = null) {
+  const snapshot = data || {
+    settings: state.settings,
+    categories: state.categories,
+    items: state.items,
+    tables: state.tables,
+    orders: state.orders,
+    calls: state.serviceCalls,
+    tablesOverview: state.tablesOverview,
+    metrics: state.metrics
+  };
+  return {
+    orderIds: new Set(snapshot.orders.map((order) => order.id)),
+    callIds: new Set(snapshot.calls.map((call) => call.id)),
+    menuSig: menuDataSignature(snapshot),
+    ordersSig: JSON.stringify(snapshot.orders),
+    callsSig: JSON.stringify(snapshot.calls),
+    tablesSig: JSON.stringify(snapshot.tablesOverview),
+    metricsSig: JSON.stringify(snapshot.metrics)
+  };
+}
+
+async function refreshAllData() {
+  const data = await fetchAdminData();
+  applyAdminData(data);
+  state.pollBaseline = captureAdminBaseline(data);
 }
 
 function bindNavigation() {
@@ -190,62 +247,80 @@ async function refreshTablesAndCalls() {
   renderMetrics();
 }
 
-function connectRealtime() {
-  if (state.eventSource) state.eventSource.close();
-  const es = new EventSource('/api/events');
-  state.eventSource = es;
+function stopPolling() {
+  if (state.pollTimer) {
+    clearInterval(state.pollTimer);
+    state.pollTimer = null;
+  }
+}
 
-  es.onopen = () => {
+function startPolling() {
+  stopPolling();
+  state.pollTimer = setInterval(() => {
+    if (!document.hidden) pollAdminData();
+  }, ADMIN_POLL_INTERVAL_MS);
+}
+
+async function pollAdminData() {
+  if (state.pollInFlight || document.hidden) return;
+  state.pollInFlight = true;
+  try {
+    const data = await fetchAdminData();
+    const previous = state.pollBaseline || captureAdminBaseline();
+    const next = captureAdminBaseline(data);
+
+    const newOrders = data.orders.filter((order) => !previous.orderIds.has(order.id));
+    const newCalls = data.calls.filter((call) => !previous.callIds.has(call.id));
+    const menuChanged = next.menuSig !== previous.menuSig;
+    const ordersChanged = next.ordersSig !== previous.ordersSig;
+    const callsChanged = next.callsSig !== previous.callsSig;
+    const tablesChanged = next.tablesSig !== previous.tablesSig;
+    const metricsChanged = next.metricsSig !== previous.metricsSig;
+
+    applyAdminData(data);
+    state.pollBaseline = next;
     els.liveDot.classList.remove('offline');
     els.liveLabel.textContent = 'Conectado';
-  };
 
-  es.onerror = () => {
+    if (menuChanged) {
+      els.adminRestaurantTitle.textContent = `Painel • ${state.settings.restaurant_name || 'Cardápio NFC'}`;
+      renderMenuAdmin();
+      renderSettingsForm();
+      renderNfcSection();
+    }
+    if (ordersChanged) {
+      renderOrders();
+    }
+    if (callsChanged || tablesChanged) {
+      renderServiceAlerts();
+      renderTablesOverview();
+    }
+    if (metricsChanged) {
+      renderMetrics();
+    }
+
+    if (newOrders.length > 0 || newCalls.length > 0) {
+      if (state.soundEnabled) playNotificationChime();
+      if (newOrders.length > 0) {
+        const order = newOrders[0];
+        showToast(`Novo pedido #${order.order_number} (${order.table_code})`);
+      }
+      if (newCalls.length > 0) {
+        const call = newCalls[0];
+        showToast(
+          call.call_type === 'bill'
+            ? `💳 Mesa ${call.table_code} pediu a conta!`
+            : `🔔 Mesa ${call.table_code}: ${call.reason || 'Chamando garçom'}`
+        );
+      }
+    }
+  } catch {
+    // ignore transient fetch errors; o próximo ciclo tenta novamente
     els.liveDot.classList.add('offline');
     els.liveLabel.textContent = 'Reconectando...';
-  };
-
-  es.addEventListener('order:created', async (event) => {
-    const order = JSON.parse(event.data);
-    state.orders = [order, ...state.orders.filter((o) => o.id !== order.id)];
-    renderOrders();
-    await refreshTablesAndCalls();
-    if (state.soundEnabled) playNotificationChime();
-    showToast(`Novo pedido #${order.order_number} (${order.table_code})`);
-  });
-
-  es.addEventListener('order:updated', async (event) => {
-    const updated = JSON.parse(event.data);
-    const idx = state.orders.findIndex((o) => o.id === updated.id);
-    if (idx >= 0) state.orders[idx] = updated;
-    else state.orders.unshift(updated);
-    renderOrders();
-    await refreshTablesAndCalls();
-  });
-
-  es.addEventListener('service_call:created', async (event) => {
-    const call = JSON.parse(event.data);
-    await refreshTablesAndCalls();
-    if (state.soundEnabled) playNotificationChime();
-    showToast(
-      call.call_type === 'bill'
-        ? `💳 Mesa ${call.table_code} pediu a conta!`
-        : `🔔 Mesa ${call.table_code}: ${call.reason || 'Chamando garçom'}`
-    );
-  });
-
-  es.addEventListener('service_call:resolved', refreshTablesAndCalls);
-  es.addEventListener('table:closed', async () => {
-    await Promise.all([loadOrders(), refreshTablesAndCalls()]);
-    renderOrders();
-  });
-  es.addEventListener('feedback:created', refreshTablesAndCalls);
-
-  es.addEventListener('menu:updated', async () => {
-    await loadMenuData();
-    renderMenuAdmin();
-    renderSettingsForm();
-  });
+  } finally {
+    state.pollInFlight = false;
+  }
 }
 
 function renderAll() {
