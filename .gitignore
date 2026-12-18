@@ -17,3 +17,7 @@ data/*.db-shm
 Thumbs.db
 coverage/
 tmp/
+.vercel
+
+# CLI caches
+supabase/.temp/

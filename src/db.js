@@ -712,17 +712,36 @@ async function initPostgres(connectionString) {
   const { Pool } = pg;
 
   const isLocal = /localhost|127\.0\.0\.1|\[::1\]/.test(connectionString);
+
+  // O pg-connection-string atual trata sslmode=require como verify-full, o que
+  // rejeita a cadeia de certificados do pooler do Supabase. Removemos o sslmode
+  // da URI e configuramos o SSL explicitamente no Pool (o pg dá precedência ao
+  // que vem na connection string sobre o objeto ssl).
+  let normalizedConnectionString = connectionString;
+  let sslmode = '';
+  try {
+    const parsedUrl = new URL(connectionString);
+    sslmode = String(parsedUrl.searchParams.get('sslmode') || '').toLowerCase();
+    if (parsedUrl.searchParams.has('sslmode')) {
+      parsedUrl.searchParams.delete('sslmode');
+      normalizedConnectionString = parsedUrl.toString();
+    }
+  } catch {
+    // Mantém a string original se não for uma URL padrão.
+  }
+
   const poolConfig = {
-    connectionString,
+    connectionString: normalizedConnectionString,
     max: 5,
     idleTimeoutMillis: 10000,
     connectionTimeoutMillis: 15000,
     // Em serverless (Vercel) não queremos sockets ociosos segurando o processo.
-    allowExitOnIdle: true
+    allowExitOnIdle: true,
+    ssl: false
   };
-  if (!isLocal) {
-    // Supabase exige SSL no pooler; o certificado é aceito sem validação estrita
-    // para evitar falhas em ambientes serverless.
+  if (!isLocal && sslmode !== 'disable') {
+    // Supabase exige SSL no pooler; a cadeia interna não é confiada pelo
+    // sistema operacional da função serverless.
     poolConfig.ssl = { rejectUnauthorized: false };
   }
 
