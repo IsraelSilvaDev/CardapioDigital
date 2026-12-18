@@ -2,21 +2,21 @@
 
 Guia operacional completo para publicar o Cardápio Digital NFC em produção. Para o histórico técnico da migração (SSE → polling, SQLite → PostgreSQL, Vercel), veja [Alterações](ALTERACOES.md).
 
-## 0. Status do deploy atual
+## 0. Status atual (produção e homologação)
 
-Deploy de produção realizado em **18/12/2026**:
+**Produção** — deploy realizado em **18/12/2026**:
 
 | Item | Valor |
 | --- | --- |
 | URL de produção | **https://cardapio-digital-nfc.vercel.app** |
 | Projeto Vercel | `israelsilva79-s-projects/cardapio-digital-nfc` (`prj_ftz7OiVSzXhOXhLtihx3haB91y0J`) |
-| Deployment de produção | `dpl_834rjmfaKBvGsrLcDxT73XKrwgth` (`cardapio-digital-jrh8y2y9t-israelsilva79-s-projects.vercel.app`) |
-| Projeto Supabase | `CardapioDigital` — ref `rphpidwnxtozzunwkynt`, região `sa-east-1` (São Paulo) |
-| Conexão do banco | Transaction pooler: `aws-0-sa-east-1.pooler.supabase.com:6543/postgres` (usuário `postgres.rphpidwnxtozzunwkynt`) |
-| Variáveis na Vercel | `DATABASE_URL` em Production/Preview (Sensitive) e Development |
-| Variável local | `.env.local` (ignorado pelo Git, permissão `600`) |
+| Deployment de produção inicial | `dpl_834rjmfaKBvGsrLcDxT73XKrwgth` (`cardapio-digital-jrh8y2y9t-israelsilva79-s-projects.vercel.app`) |
+| Projeto Supabase (produção) | `CardapioDigital` — ref `rphpidwnxtozzunwkynt`, região `sa-east-1` (São Paulo) |
+| Conexão do banco de produção | Transaction pooler: `aws-0-sa-east-1.pooler.supabase.com:6543/postgres` (usuário `postgres.rphpidwnxtozzunwkynt`) |
+| Variáveis na Vercel | `DATABASE_URL`: **Production** → Supabase de produção; **Preview/Development** → Supabase de homologação (`CardapioDigital-homo`). Valores salvos como Sensitive em Production/Preview |
+| Variáveis locais | `.env.local` (produção) e `.env.homo.local` (homologação), ambos ignorados pelo Git e com permissão `600` |
 | Schema/seed | Criados automaticamente na primeira conexão; 5 categorias, 12 itens, 6 mesas e configurações padrão |
-| Estado dos dados após validação | Limpo para o seed inicial: 0 pedidos, 0 chamados, 0 feedback; sequência `order_number_seq` em 101 (próximo pedido = 101) |
+| Estado dos dados após validação inicial (15:09 UTC) | Limpo para o seed inicial: 0 pedidos, 0 chamados, 0 feedback; sequência `order_number_seq` em 101 (próximo pedido = 101). A partir daí a produção passou a receber uso real. |
 | Deploy | `vercel --prod --yes` a partir deste repositório (o Git remoto usa o alias SSH `github-personal`, então o deploy automático por push não foi vinculado) |
 
 Validações executadas em produção em 18/12/2026:
@@ -29,7 +29,65 @@ Validações executadas em produção em 18/12/2026:
 - Após o teste funcional, as tabelas transacionais foram limpas e a sequência reiniciada para 101; o cardápio/seed foi conferido novamente (12 itens, 6 mesas, métricas zeradas).
 - `npm test` local: **14/14** testes passando.
 
-> Para publicar novas alterações de código: `vercel --prod --yes` (ou configure a integração GitHub no dashboard e use `git push`).
+**Homologação** — branch `homo`, criada em 18/12/2026:
+
+| Item | Valor |
+| --- | --- |
+| URL de homologação | **https://cardapio-digital-nfc-homo.vercel.app** (alias fixo do Preview) |
+| Branch | `homo` — toda alteração nasce aqui; `main` só recebe merge após validação |
+| Deployment de homologação inicial | `dpl_A2rFUCv7LQWZCfRsk4n9MofJ5jZR` (`cardapio-digital-i2onfb4l1-israelsilva79-s-projects.vercel.app`) |
+| Projeto Supabase (homologação) | `CardapioDigital-homo` — ref `tpyagqchzpjjjdobadol`, região `sa-east-1` (São Paulo) |
+| Conexão do banco de homologação | Transaction pooler: `aws-0-sa-east-1.pooler.supabase.com:6543/postgres` (usuário `postgres.tpyagqchzpjjjdobadol`) |
+| Variável local | `.env.homo.local` (ignorado pelo Git, permissão `600`) |
+| Schema/seed | Criados automaticamente na primeira conexão (mesmo seed: 5 categorias, 12 itens, 6 mesas) |
+| Deploy | `vercel deploy --yes` na branch `homo` + `vercel alias set <deployment-url> cardapio-digital-nfc-homo.vercel.app` |
+| Proteção SSO | `ssoProtection` desabilitado no projeto (`vercel project protection disable cardapio-digital-nfc --sso`) para o alias de homologação abrir sem login Vercel; a aplicação segue sem autenticação própria |
+
+Validações executadas em homologação em 18/12/2026:
+
+- `GET /api/health` → `200`, `{"ok":true,"driver":"postgres",...}`, `Cache-Control: no-store`.
+- Páginas `/`, `/mesa/05`, `/painel`, `/admin` → `200`; CSS/JS (`/styles/customer.css`, `/js/customer.js`, `/js/qr-svg.js`) → `200` com MIME correto.
+- `GET /api/events` → `410`; leituras de cardápio, pedidos, chamados, visão de mesas, métricas e comanda → `200`.
+- Fluxo completo via API em homologação (`HOMO_FLOW_OK`): pausa/reabertura do estabelecimento, pedido #101 com modificadores/observações/alergia, transição de status, chamado de garçom + resolução, pedido de conta com divisão, fechamento de mesa, feedback + métricas, CRUD de item com disponibilidade, CRUD de mesa e query string no rewrite.
+- Após os testes, as tabelas transacionais de homologação foram limpas e a sequência reiniciada para 101; o banco de produção não foi alterado pelos testes de homologação.
+- `npm test` local: **14/14** testes passando.
+
+## 0.1 Fluxo obrigatório: homologação (`homo`) → produção (`main`)
+
+Nenhuma alteração vai direto para produção. O ciclo é sempre:
+
+1. Atualize a branch de homologação:
+   ```bash
+   git checkout homo
+   git pull --ff-only
+   ```
+   (Se a `homo` não existir no clone: `git checkout -b homo origin/homo`.)
+2. Implemente a alteração, rode os testes locais (`npm test`), faça commit na `homo` e envie:
+   ```bash
+   git push origin homo
+   ```
+3. Publique o Preview da `homo` (sem `--prod`) e atualize o alias fixo de homologação com a URL do deployment retornada:
+   ```bash
+   export PATH="$HOME/.npm-global/bin:$PATH"
+   vercel deploy --yes
+   vercel alias set <deployment-url> cardapio-digital-nfc-homo.vercel.app
+   ```
+4. Valide em **https://cardapio-digital-nfc-homo.vercel.app** pelo menos:
+   - `GET /api/health` → `200` com `"driver":"postgres"` e `Cache-Control: no-store`;
+   - `GET /api/menu` → seed/cardápio esperado;
+   - `/`, `/mesa/05`, `/painel`, `/admin` → `200` e assets com MIME correto;
+   - `GET /api/events` → `410`;
+   - fluxo de pedido (com modificadores/observações), transição de status, chamado, conta/fechamento, feedback/métricas e CRUDs.
+5. Só então promova para produção:
+   ```bash
+   git checkout main
+   git merge --no-ff homo
+   git push origin main
+   vercel --prod --yes
+   ```
+6. Rode o smoke test em **https://cardapio-digital-nfc.vercel.app** (`/api/health`, `/api/menu`, páginas principais e um pedido de teste).
+
+> **Importante:** o projeto não está vinculado à integração GitHub da Vercel (o remoto usa o alias SSH `github-personal`), então `git push` não dispara deploy automático. O deploy é feito pelo CLI: Preview sem `--prod`, produção com `--prod`. O alias de homologação deve ser re-apontado (`vercel alias set`) após cada novo Preview. Mudanças de documentação também entram pela `homo`.
 
 ## 1. Visão do deploy
 
@@ -107,6 +165,12 @@ Vercel CDN (public/: HTML, CSS, JS)
    DATABASE_URL=postgresql://postgres.<project-ref>:<senha>@aws-0-sa-east-1.pooler.supabase.com:6543/postgres?sslmode=require
    ```
    O arquivo `.env.local` está no `.gitignore`. `src/server.js` carrega `.env.local` (e depois `.env`) sem sobrescrever variáveis já existentes no ambiente.
+   - Para trabalhar contra o banco de **homologação** sem alterar `.env.local`, crie `.env.homo.local` (também ignorado pelo Git, permissão `600`) com a URI do Supabase `CardapioDigital-homo` e exporte a variável ao subir o servidor:
+     ```bash
+     export DATABASE_URL="$(grep '^DATABASE_URL=' .env.homo.local | cut -d= -f2-)"
+     npm start
+     ```
+     Variáveis já exportadas no shell têm precedência sobre `.env.local`.
 3. Inicie a aplicação:
    ```bash
    npm start
@@ -146,30 +210,49 @@ Vercel CDN (public/: HTML, CSS, JS)
    ```
    - Crie um projeto novo (nome sugerido `cardapio-digital-nfc`) ou vincule a um projeto existente.
    - Se perguntado sobre o diretório raiz, mantenha `./`.
-3. Cadastre a variável de ambiente com a URI do Supabase (sem expor no histórico do shell, use `vercel env add`, que lê o valor de forma interativa):
+3. Configure as variáveis de ambiente **separando produção de homologação** (nunca comite os segredos):
+   - **Production** → URI do Supabase de produção (`CardapioDigital`).
+   - **Preview** e **Development** → URI do Supabase de homologação (`CardapioDigital-homo`).
    ```bash
-   vercel env add DATABASE_URL production
-   # cole a URI quando solicitado
+   # leia a URI do arquivo local sem imprimi-la no terminal
+   PROD_URL="$(grep '^DATABASE_URL=' .env.local | cut -d= -f2-)"
+   HOMO_URL="$(grep '^DATABASE_URL=' .env.homo.local | cut -d= -f2-)"
+
+   printf '%s\n' "$PROD_URL" | vercel env add DATABASE_URL production --sensitive --force --yes
+   printf '%s\n' "$HOMO_URL" | vercel env add DATABASE_URL preview --sensitive --force --yes
+   printf '%s\n' "$HOMO_URL" | vercel env add DATABASE_URL development --no-sensitive --force --yes
    ```
-   Repita para `preview` e `development` se quiser que esses ambientes também acessem o banco. Alternativamente, cadastre em **Vercel → Project → Settings → Environment Variables**.
-4. Faça o deploy de produção:
+   Use `--force` para sobrescrever uma variável já existente. Também é possível configurar em **Vercel → Project → Settings → Environment Variables** (confira o ambiente de cada valor).
+4. Publique primeiro a **homologação** a partir da branch `homo`:
    ```bash
-   vercel --prod
+   git checkout homo
+   git push origin homo
+   vercel deploy --yes
+   vercel alias set <deployment-url> cardapio-digital-nfc-homo.vercel.app
+   ```
+   O comando sem `--prod` cria um deployment de Preview; o alias fixo aponta para ele.
+5. Valide em **https://cardapio-digital-nfc-homo.vercel.app** (checklist da seção 6) antes de promover.
+6. Promova para produção (merge da `homo` na `main` + deploy):
+   ```bash
+   git checkout main
+   git merge --no-ff homo
+   git push origin main
+   vercel --prod --yes
    ```
    O build instala `pg` (`package.json`), publica `public/` como estáticos (`outputDirectory`) e `api/index.js` como Serverless Function, conforme `vercel.json`.
-5. Guarde a URL de produção retornada pelo CLI (ex.: `https://cardapio-digital-nfc.vercel.app`).
+7. Guarde as URLs: produção `https://cardapio-digital-nfc.vercel.app` e homologação `https://cardapio-digital-nfc-homo.vercel.app`.
 
 ### Opção B — Integração contínua via GitHub
 
 1. No dashboard da Vercel, escolha **Add New → Project** e importe `https://github.com/IsraelSilvaDev/CardapioDigital`.
 2. Framework preset: **Other** (ou sem framework); não defina build command.
-3. Em **Environment Variables**, adicione `DATABASE_URL` (Transaction pooler, porta 6543) para Production (e Preview/Development se desejado).
-4. Clique em **Deploy**. A cada `git push` na branch de produção (`main`), a Vercel republica automaticamente.
-5. Se o projeto já estiver vinculado ao GitHub, `git push` em `main` dispara um novo deploy sem precisar rodar `vercel --prod`.
+3. Em **Environment Variables**, adicione `DATABASE_URL` separadamente: **Production** para o Supabase de produção e **Preview**/**Development** para o Supabase de homologação.
+4. Clique em **Deploy**. Configure a branch de produção como `main`; pushes na `homo` geram Preview deployments que podem ser validados pelo alias de homologação.
+5. Ainda assim, mantenha o fluxo `homo` → validação → merge na `main`. Com o repositório atual (remoto SSH `github-personal`) a integração não está vinculada, então os deploys são feitos pelo CLI.
 
-## 6. Validar o deploy em produção
+## 6. Validar o deploy (homologação e produção)
 
-Substitua `<APP_URL>` pela URL de produção (ex.: `https://cardapio-digital-nfc.vercel.app`).
+Valide sempre primeiro a **homologação** (`https://cardapio-digital-nfc-homo.vercel.app`) e, depois do merge/deploy de produção, repita pelo menos os checks rápidos em `https://cardapio-digital-nfc.vercel.app`. Nos exemplos abaixo, `<APP_URL>` é a URL do ambiente sendo validado.
 
 1. **Health check e driver PostgreSQL:**
    ```bash
@@ -218,13 +301,21 @@ Substitua `<APP_URL>` pela URL de produção (ex.: `https://cardapio-digital-nfc
 ## 8. Operação, atualizações e rollback
 
 - **Atualizar cardápio/configurações:** tudo pelo painel; sem redeploy. Clientes veem em até ~5 s.
-- **Atualizar código:**
+- **Atualizar código (fluxo obrigatório):** altere e commite na `homo` → `git push origin homo` → `vercel deploy --yes` → `vercel alias set <deployment-url> cardapio-digital-nfc-homo.vercel.app` → valide a homologação → `git checkout main && git merge --no-ff homo && git push origin main` → `vercel --prod --yes` → smoke test em produção.
   ```bash
-  git push origin main          # se houver integração GitHub
-  # ou
-  vercel --prod
+  # na branch homo
+  git push origin homo
+  vercel deploy --yes
+  vercel alias set <deployment-url> cardapio-digital-nfc-homo.vercel.app
+
+  # após validar a homologação
+  git checkout main
+  git merge --no-ff homo
+  git push origin main
+  vercel --prod --yes
   ```
-- **Alterar `DATABASE_URL`:** atualize em **Settings → Environment Variables** e faça redeploy para que a função use o novo valor.
+- **Alterar `DATABASE_URL`:** atualize o valor no ambiente correspondente em **Settings → Environment Variables** (Production = banco de produção; Preview/Development = banco de homologação) e faça um novo deploy no ambiente afetado. Variáveis novas/alteradas só valem após redeploy.
+- **Reapontar a homologação:** cada `vercel deploy --yes` gera uma URL nova de Preview; rode `vercel alias set <deployment-url> cardapio-digital-nfc-homo.vercel.app` para atualizar o alias fixo. Para listar deployments: `vercel ls`.
 - **Rollback de código:** no dashboard da Vercel, abra **Deployments**, escolha o deploy anterior e clique em **Promote to Production** (ou `vercel rollback`). O banco no Supabase não é revertido por rollback de código.
 - **Backup do banco:** use os backups/PITR do Supabase ou:
   ```bash
@@ -238,8 +329,13 @@ Substitua `<APP_URL>` pela URL de produção (ex.: `https://cardapio-digital-nfc
 
 | Sintoma | Causa provável / solução |
 | --- | --- |
-| `500` `DATABASE_URL não configurada nas variáveis de ambiente da Vercel` | Variável ausente no ambiente certo (Production/Preview) ou deploy anterior à configuração. Cadastre e rode `vercel --prod` novamente. |
+| `500` `DATABASE_URL não configurada nas variáveis de ambiente da Vercel` | Variável ausente no ambiente certo (Production/Preview) ou deploy anterior à configuração. Cadastre e rode o deploy novamente no ambiente. |
 | `/api/health` retorna `"driver": "sqlite"` em produção | Não deve ocorrer com `api/index.js` (que exige `DATABASE_URL`). Verifique se está acessando o deploy correto e se a URL da API chega à função. |
+| URL de homologação retorna `302` para `vercel.com/sso-api` ("Protected by Vercel Authentication") | Deployment Protection/SSO ativo em Preview. Desative a proteção SSO do projeto: `vercel project protection disable cardapio-digital-nfc --sso --non-interactive` (ou acesse via `vercel curl`/dashboard). |
+| `git push` não dispara deploy | O projeto não está vinculado à integração GitHub (remoto via SSH `github-personal`). Publique pelo CLI (`vercel deploy --yes` ou `vercel --prod --yes`) ou configure a integração no dashboard. |
+| Dados de homologação aparecendo em produção (ou vice-versa) | `DATABASE_URL` de Preview/Development apontando para o banco errado. Confira `vercel env ls` e recadastre Preview/Development com o Supabase `CardapioDigital-homo` e Production com `CardapioDigital`; refaça o deploy. |
+| Alias de homologação continua em um deployment antigo | Após cada `vercel deploy --yes`, rode `vercel alias set <deployment-url> cardapio-digital-nfc-homo.vercel.app`. |
+| `500` / `self-signed certificate` na homologação | Mesma causa do SSL do pooler; confirme que o deploy está usando a versão atual de `src/db.js` (que normaliza `sslmode` e define `ssl` no Pool) e a URI com porta `6543`.
 | Erro `self-signed certificate in certificate chain` ao conectar no Supabase | O `pg` atual trata `sslmode=require` da URI como verificação estrita. `src/db.js` já remove o `sslmode` da URI e configura `ssl: { rejectUnauthorized: false }` explicitamente no Pool para hosts remotos. Se alterar a conexão, mantenha esse tratamento. |
 | `too many connections` / conexões esgotadas | Verifique se a URI usa o **Transaction pooler** (`:6543`), não a conexão direta (`:5432`). O pool da função usa no máximo 5 conexões por instância. |
 | `prepared statement ... already exists` | O Transaction pooler não suporta prepared statements nomeados; o projeto usa `pg` com queries parametrizadas sem nome (compatível). Evite adicionar `name` em `client.query`. |
@@ -256,5 +352,6 @@ Substitua `<APP_URL>` pela URL de produção (ex.: `https://cardapio-digital-nfc
 
 - **Sem autenticação:** `/painel`, `/admin` e todas as rotas `/api/*` são públicas. Antes de divulgar o link aos clientes, proteja o painel/rotas administrativas (ex.: autenticação na aplicação, Vercel Deployment Protection ou proxy com auth). O cardápio do cliente e as rotas usadas por ele precisam continuar acessíveis.
 - **Sem rate limiting/CSRF:** reforce na plataforma/proxy se necessário.
-- **Segredos:** nunca comite `.env.local`; não exponha `DATABASE_URL` no front-end (apenas a função serverless a lê).
-- **Custo/limites:** chamadas de polling geram tráfego contínuo na função e no banco (≈1 chamada a cada 3 s por painel aberto e ≈1 a cada 5 s por cliente). Monitore uso no dashboard da Vercel/Supabase.
+- **Segredos:** nunca comite `.env.local` nem `.env.homo.local`; não exponha `DATABASE_URL` no front-end (apenas a função serverless a lê). Use valores separados por ambiente e rotacione se houver suspeita de vazamento.
+- **Homologação:** o alias `cardapio-digital-nfc-homo.vercel.app` é público (SSO desabilitado para permitir validação sem login Vercel) e usa banco separado `CardapioDigital-homo`. Os dados de homologação são descartáveis; não use o link de homologação para divulgação a clientes.
+- **Custo/limites:** chamadas de polling geram tráfego contínuo na função e no banco (≈1 chamada a cada 3 s por painel aberto e ≈1 a cada 5 s por cliente) em produção e em qualquer Preview aberto. Monitore uso no dashboard da Vercel/Supabase.
