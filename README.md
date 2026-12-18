@@ -93,6 +93,8 @@ DATABASE_URL="postgresql://postgres.<ref>:<senha>@aws-0-sa-east-1.pooler.supabas
 - **`homo`** é a branch de homologação. Toda alteração (código, configuração ou documentação) deve ser commitada aqui primeiro.
 - **`main`** é a branch de produção. Recebe apenas o merge da `homo` depois que a alteração for validada na URL de homologação.
 
+- **Guia passo a passo para consultar na hora de executar:** [docs/FLUXO-DEV-HOMO-PROD.md](docs/FLUXO-DEV-HOMO-PROD.md) — alteração local → homologação → produção, com comandos, checklist e erros comuns.
+
 Fluxo obrigatório:
 
 1. Trabalhe na `homo` (se ela ainda não existir: `git checkout -b homo` a partir da `main`).
@@ -177,6 +179,7 @@ Fluxo obrigatório:
 
 ## Documentação
 
+- [Fluxo local → homologação → produção](docs/FLUXO-DEV-HOMO-PROD.md) — guia prático para consultar ao executar alterações: comandos copiáveis, checklist de validação, sincronização da `homo`, rollback e erros comuns.
 - [Deploy: Vercel + Supabase](docs/DEPLOY.md) — guia passo a passo de criação do Supabase, configuração de `DATABASE_URL`, fluxo de homologação (`homo`) → produção (`main`), validação, rollback e troubleshooting.
 - [Alterações](docs/ALTERACOES.md) — changelog técnico da migração (SQLite → PostgreSQL, SSE → polling, Vercel, testes e arquivos).
 - [Arquitetura](docs/ARQUITETURA.md) — visão geral, Vercel + Supabase, componentes, polling e front-end.
