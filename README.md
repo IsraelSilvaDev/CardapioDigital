@@ -4,6 +4,8 @@ Aplicação web completa para cardápio digital acessado via **tag NFC** ou **QR
 
 **Produção:** https://cardapio-digital-nfc.vercel.app (painel em `/painel`, cliente de teste em `/mesa/05`) — Vercel + Supabase PostgreSQL.
 
+**Homologação:** https://cardapio-digital-nfc-homo.vercel.app (branch `homo`, banco Supabase separado) — toda alteração é validada aqui antes de ir para produção.
+
 **Deploy recomendado:** front-end e API na **Vercel** (Serverless Functions) com banco **PostgreSQL no Supabase**. Para desenvolvimento local, o projeto mantém um adaptador SQLite embutido (`node:sqlite`), sem precisar de Supabase.
 
 O front-end é JavaScript puro (módulos ES, sem framework e sem build). O back-end usa módulos nativos do Node.js + a dependência `pg` para PostgreSQL. A atualização entre clientes e painel é feita por **polling** (≈5 s no cardápio do cliente, ≈3 s no painel, pausado quando a aba está oculta).
@@ -86,7 +88,34 @@ Para PostgreSQL local/Supabase:
 DATABASE_URL="postgresql://postgres.<ref>:<senha>@aws-0-sa-east-1.pooler.supabase.com:6543/postgres?sslmode=require" npm start
 ```
 
+## Fluxo de branches: homologação (`homo`) → produção (`main`)
+
+- **`homo`** é a branch de homologação. Toda alteração (código, configuração ou documentação) deve ser commitada aqui primeiro.
+- **`main`** é a branch de produção. Recebe apenas o merge da `homo` depois que a alteração for validada na URL de homologação.
+
+Fluxo obrigatório:
+
+1. Trabalhe na `homo` (se ela ainda não existir: `git checkout -b homo` a partir da `main`).
+2. Publique o Preview da `homo` e aponte o alias fixo de homologação:
+   ```bash
+   vercel deploy --yes
+   vercel alias set <deployment-url> cardapio-digital-nfc-homo.vercel.app
+   ```
+3. Valide em **https://cardapio-digital-nfc-homo.vercel.app**: `/api/health` com `driver: "postgres"`, `/api/menu`, `/`, `/mesa/05`, `/painel`, `/api/events` → `410` e o fluxo completo de pedido, chamado, conta, feedback e CRUDs.
+4. Só depois de aprovado, promova para produção:
+   ```bash
+   git checkout main
+   git merge --no-ff homo
+   git push origin main
+   vercel --prod --yes
+   ```
+5. Faça o smoke test final em **https://cardapio-digital-nfc.vercel.app**.
+
+**Bancos isolados:** na Vercel, `DATABASE_URL` de **Production** aponta para o Supabase de produção (`CardapioDigital`); **Preview** e **Development** apontam para o Supabase de homologação (`CardapioDigital-homo`). Localmente, `.env.local` (produção) e `.env.homo.local` (homologação) são ignorados pelo Git — para subir o servidor local contra homologação, exporte a `DATABASE_URL` de `.env.homo.local` antes de `npm start`.
+
 ## Deploy na Vercel + Supabase
+
+> **Sempre valide primeiro na branch `homo`** (URL de homologação acima) antes de fazer merge na `main` e `vercel --prod`.
 
 1. **Criar o projeto no Supabase** (ex.: região South America São Paulo) e guardar a senha do banco.
 2. **Obter a string de conexão:** no Supabase, abra **Connect** → **Transaction pooler** (porta `6543`) e copie a URI com `?sslmode=require`.
@@ -148,7 +177,7 @@ DATABASE_URL="postgresql://postgres.<ref>:<senha>@aws-0-sa-east-1.pooler.supabas
 
 ## Documentação
 
-- [Deploy: Vercel + Supabase](docs/DEPLOY.md) — guia passo a passo de criação do Supabase, configuração de `DATABASE_URL`, deploy CLI/GitHub, validação, rollback e troubleshooting.
+- [Deploy: Vercel + Supabase](docs/DEPLOY.md) — guia passo a passo de criação do Supabase, configuração de `DATABASE_URL`, fluxo de homologação (`homo`) → produção (`main`), validação, rollback e troubleshooting.
 - [Alterações](docs/ALTERACOES.md) — changelog técnico da migração (SQLite → PostgreSQL, SSE → polling, Vercel, testes e arquivos).
 - [Arquitetura](docs/ARQUITETURA.md) — visão geral, Vercel + Supabase, componentes, polling e front-end.
 - [API HTTP](docs/API.md) — todos os endpoints, payloads, respostas, códigos de erro e endpoints de polling.

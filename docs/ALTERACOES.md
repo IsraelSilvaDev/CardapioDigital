@@ -126,24 +126,41 @@ Registro técnico das mudanças realizadas no repositório (commit `f5318c9` na 
 - `docs/DEPLOY.md` (novo): guia passo a passo de criação do Supabase, configuração de `DATABASE_URL`, deploy CLI/GitHub, validação pós-deploy, domínio próprio, rollback e troubleshooting.
 - `docs/ALTERACOES.md` (este arquivo).
 
-**Deploy realizado em 18/12/2026:** Vercel (`https://cardapio-digital-nfc.vercel.app`, projeto `cardapio-digital-nfc`, deployment `dpl_834rjmfaKBvGsrLcDxT73XKrwgth`) + Supabase (`CardapioDigital`, ref `rphpidwnxtozzunwkynt`, região `sa-east-1`). O schema/seed foi inicializado automaticamente, `DATABASE_URL` foi cadastrada nos três ambientes da Vercel e o fluxo funcional completo foi validado em produção; após os testes, os dados transacionais foram limpos e a sequência reiniciada para 101. Detalhes e evidências em [DEPLOY.md](DEPLOY.md#0-status-do-deploy-atual).
+**Deploy realizado em 18/12/2026:** Vercel (`https://cardapio-digital-nfc.vercel.app`, projeto `cardapio-digital-nfc`, deployment `dpl_834rjmfaKBvGsrLcDxT73XKrwgth`) + Supabase (`CardapioDigital`, ref `rphpidwnxtozzunwkynt`, região `sa-east-1`). O schema/seed foi inicializado automaticamente, `DATABASE_URL` foi cadastrada nos três ambientes da Vercel (depois Preview/Development passaram a apontar para o banco de homologação — ver seção 8) e o fluxo funcional completo foi validado em produção; após os testes, os dados transacionais foram limpos e a sequência reiniciada para 101. Detalhes e evidências em [DEPLOY.md](DEPLOY.md).
 
 **Commits relevantes:**
 - `f5318c9` — migração para Vercel + Supabase PostgreSQL e polling.
 - `c6a0f78` — documentação de deploy (`DEPLOY.md`) e changelog (`ALTERACOES.md`).
 - `444d413` — correção de SSL do pooler Supabase (`src/db.js`) e atualização do `.gitignore`.
+- `40f7517` — status do deploy em produção e validações no README/DEPLOY/ALTERACOES.
 
-**Arquivos alterados/criados:**
+## 7. Arquivos alterados/criados (migração)
 
 **Modificados:** `.gitignore` (já existente, sem mudança neste commit), `package.json`, `src/db.js`, `src/app.js`, `src/server.js`, `public/js/customer.js`, `public/js/admin.js`, `tests/api.test.js`, `tests/homologation.test.js`, `README.md`, `docs/API.md`, `docs/ARQUITETURA.md`, `docs/BANCO-DE-DADOS.md`, `docs/DESENVOLVIMENTO.md`, `docs/OPERACAO-NFC.md`.
 
 **Criados:** `api/index.js`, `vercel.json`, `supabase/schema.sql`, `src/env.js`, `.env.example`, `package-lock.json`, `docs/DEPLOY.md`, `docs/ALTERACOES.md`.
 
-## 8. Limitações conhecidas e status de pendências
+## 8. Homologação (branch `homo`)
 
-- **Deploy em produção:** **concluído** em 18/12/2026 na Vercel (`https://cardapio-digital-nfc.vercel.app`) com PostgreSQL no Supabase (`CardapioDigital`, `sa-east-1`). Consulte a seção [Status do deploy atual](#0-status-do-deploy-atual).
+Em 18/12/2026 foi criado o fluxo de homologação obrigatório antes de produção:
+
+- **Branch `homo`** criada a partir da `main` (`40f7517`) e enviada ao remoto; `main` continua sendo a branch de produção e só recebe merge após validação.
+- **Banco isolado de homologação:** novo projeto Supabase `CardapioDigital-homo` (ref `tpyagqchzpjjjdobadol`, região `sa-east-1`, Transaction pooler `:6543`), com schema/seed criados automaticamente na primeira conexão. A senha/URI fica apenas em `.env.homo.local` (ignorado pelo Git, permissão `600`).
+- **Variáveis na Vercel separadas por ambiente:** `DATABASE_URL` em **Production** → `CardapioDigital` (produção); **Preview** e **Development** → `CardapioDigital-homo` (homologação). Valores sensíveis em Production/Preview.
+- **Preview da `homo`:** `vercel deploy --yes` gerou o deployment `dpl_A2rFUCv7LQWZCfRsk4n9MofJ5jZR` (`cardapio-digital-i2onfb4l1-israelsilva79-s-projects.vercel.app`), apontado pelo alias fixo **https://cardapio-digital-nfc-homo.vercel.app** via `vercel alias set`.
+- **Proteção SSO:** `ssoProtection` do projeto foi desabilitado (`vercel project protection disable cardapio-digital-nfc --sso`) porque o Preview redirecionava para login da Vercel (`302` para `/sso-api`), impedindo validação pública do alias. A URL de produção já era pública e a aplicação continua sem autenticação própria.
+- **Validações em homologação:** `/api/health` → `200` com `driver: "postgres"`; `/`, `/mesa/05`, `/painel`, `/admin` e assets → `200` com MIME correto; `/api/events` → `410`; fluxo completo via API (`HOMO_FLOW_OK`) com pedido #101 (modificadores/observações/alergia), transição de status, chamado de garçom + resolução, pedido de conta com divisão, fechamento de mesa, feedback/métricas, CRUD de item/Disponibilidade e CRUD de mesa, restauração de configurações e query string no rewrite. Após os testes, as tabelas transacionais de homologação foram limpas e a sequência reiniciada para 101; o banco de produção não foi alterado pelos testes de homologação.
+- **Documentação do fluxo:** `README.md` e `docs/DEPLOY.md` atualizados com o passo a passo `homo` → deploy Preview/alias → validação → merge na `main` → `vercel --prod --yes` → smoke test em produção, além de troubleshooting (SSO 302, alias desatualizado, variável de ambiente no ambiente errado, push sem deploy automático).
+- **Sem alteração de código de aplicação:** a mudança desta etapa é operacional (branch, banco, envs, alias, proteção SSO) e de documentação; `src/`, `api/`, `public/` e `tests/` permanecem iguais aos commits de produção.
+
+## 9. Limitações conhecidas e status de pendências
+
+- **Deploy em produção:** **concluído** em 18/12/2026 na Vercel (`https://cardapio-digital-nfc.vercel.app`) com PostgreSQL no Supabase (`CardapioDigital`, `sa-east-1`). Consulte a seção de status em [DEPLOY.md](DEPLOY.md).
+- **Homologação:** **concluída** com a branch `homo`, alias `https://cardapio-digital-nfc-homo.vercel.app` e Supabase `CardapioDigital-homo`; toda nova alteração deve passar por ela antes da `main`.
 - **Ajuste de SSL no adaptador PostgreSQL (commit `444d413`):** `initPostgres` normaliza a `DATABASE_URL`, remove `sslmode` da URI e define `ssl: { rejectUnauthorized: false }` explicitamente para hosts remotos (o `pg` dá precedência ao `sslmode` da connection string sobre `poolConfig.ssl`). Sem isso, o pooler do Supabase falhava com `self-signed certificate in certificate chain`.
-- **`.gitignore`:** passou a ignorar `.vercel` e `supabase/.temp/`, caches gerados pelo CLI.
+- **`.gitignore`:** passou a ignorar `.vercel`, `supabase/.temp/` e arquivos `.env.*` (exceto `.env.example`), incluindo `.env.homo.local`.
+- **Proteção SSO desabilitada no projeto:** necessária para o alias de homologação abrir sem login Vercel; o link de homologação é público e deve ser usado apenas para validação interna (dados descartáveis, banco separado).
+- **Sem integração GitHub na Vercel:** deploys são feitos pelo CLI (`vercel deploy --yes` para Preview na `homo`; `vercel --prod --yes` para produção), e o alias de homologação é reapontado com `vercel alias set` a cada novo Preview.
 - **Sem autenticação:** painel e API continuam públicos; proteger antes de uso real.
 - **Sem migração automática SQLite → PostgreSQL:** o seed só popula tabelas vazias; dados locais exigem exportação/importação manual.
 - **Latência de polling:** mudanças levam até ~5 s no cliente e ~3 s no painel; não há entrega instantânea.
