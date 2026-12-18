@@ -2,6 +2,8 @@
 
 Aplicação web completa para cardápio digital acessado via **tag NFC** ou **QR Code**, com navegação por categorias, detalhes de pratos (ingredientes, alergênicos, opções/adicionais), campos de **observações por item e observação geral**, acompanhamento de pedidos, chamado de garçom, fechamento de conta e painel administrativo para cozinha/balcão, cardápio, mesas e Tags NFC.
 
+**Produção:** https://cardapio-digital-nfc.vercel.app (painel em `/painel`, cliente de teste em `/mesa/05`) — Vercel + Supabase PostgreSQL.
+
 **Deploy recomendado:** front-end e API na **Vercel** (Serverless Functions) com banco **PostgreSQL no Supabase**. Para desenvolvimento local, o projeto mantém um adaptador SQLite embutido (`node:sqlite`), sem precisar de Supabase.
 
 O front-end é JavaScript puro (módulos ES, sem framework e sem build). O back-end usa módulos nativos do Node.js + a dependência `pg` para PostgreSQL. A atualização entre clientes e painel é feita por **polling** (≈5 s no cardápio do cliente, ≈3 s no painel, pausado quando a aba está oculta).

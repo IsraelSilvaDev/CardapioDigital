@@ -126,15 +126,24 @@ Registro técnico das mudanças realizadas no repositório (commit `f5318c9` na 
 - `docs/DEPLOY.md` (novo): guia passo a passo de criação do Supabase, configuração de `DATABASE_URL`, deploy CLI/GitHub, validação pós-deploy, domínio próprio, rollback e troubleshooting.
 - `docs/ALTERACOES.md` (este arquivo).
 
-## 7. Arquivos alterados/criados
+**Deploy realizado em 18/12/2026:** Vercel (`https://cardapio-digital-nfc.vercel.app`, projeto `cardapio-digital-nfc`, deployment `dpl_834rjmfaKBvGsrLcDxT73XKrwgth`) + Supabase (`CardapioDigital`, ref `rphpidwnxtozzunwkynt`, região `sa-east-1`). O schema/seed foi inicializado automaticamente, `DATABASE_URL` foi cadastrada nos três ambientes da Vercel e o fluxo funcional completo foi validado em produção; após os testes, os dados transacionais foram limpos e a sequência reiniciada para 101. Detalhes e evidências em [DEPLOY.md](DEPLOY.md#0-status-do-deploy-atual).
+
+**Commits relevantes:**
+- `f5318c9` — migração para Vercel + Supabase PostgreSQL e polling.
+- `c6a0f78` — documentação de deploy (`DEPLOY.md`) e changelog (`ALTERACOES.md`).
+- `444d413` — correção de SSL do pooler Supabase (`src/db.js`) e atualização do `.gitignore`.
+
+**Arquivos alterados/criados:**
 
 **Modificados:** `.gitignore` (já existente, sem mudança neste commit), `package.json`, `src/db.js`, `src/app.js`, `src/server.js`, `public/js/customer.js`, `public/js/admin.js`, `tests/api.test.js`, `tests/homologation.test.js`, `README.md`, `docs/API.md`, `docs/ARQUITETURA.md`, `docs/BANCO-DE-DADOS.md`, `docs/DESENVOLVIMENTO.md`, `docs/OPERACAO-NFC.md`.
 
 **Criados:** `api/index.js`, `vercel.json`, `supabase/schema.sql`, `src/env.js`, `.env.example`, `package-lock.json`, `docs/DEPLOY.md`, `docs/ALTERACOES.md`.
 
-## 8. Limitações conhecidas e pendências
+## 8. Limitações conhecidas e status de pendências
 
-- **Deploy em produção:** depende de autenticação na Vercel (`vercel login`) e de um projeto Supabase com `DATABASE_URL` (Transaction pooler) configurada em `.env.local` e nas variáveis de ambiente da Vercel. Enquanto esses pré-requisitos externos não forem concluídos, a aplicação está pronta para deploy, mas não publicada.
+- **Deploy em produção:** **concluído** em 18/12/2026 na Vercel (`https://cardapio-digital-nfc.vercel.app`) com PostgreSQL no Supabase (`CardapioDigital`, `sa-east-1`). Consulte a seção [Status do deploy atual](#0-status-do-deploy-atual).
+- **Ajuste de SSL no adaptador PostgreSQL (commit `444d413`):** `initPostgres` normaliza a `DATABASE_URL`, remove `sslmode` da URI e define `ssl: { rejectUnauthorized: false }` explicitamente para hosts remotos (o `pg` dá precedência ao `sslmode` da connection string sobre `poolConfig.ssl`). Sem isso, o pooler do Supabase falhava com `self-signed certificate in certificate chain`.
+- **`.gitignore`:** passou a ignorar `.vercel` e `supabase/.temp/`, caches gerados pelo CLI.
 - **Sem autenticação:** painel e API continuam públicos; proteger antes de uso real.
 - **Sem migração automática SQLite → PostgreSQL:** o seed só popula tabelas vazias; dados locais exigem exportação/importação manual.
 - **Latência de polling:** mudanças levam até ~5 s no cliente e ~3 s no painel; não há entrega instantânea.

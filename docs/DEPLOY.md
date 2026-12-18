@@ -2,6 +2,35 @@
 
 Guia operacional completo para publicar o Cardápio Digital NFC em produção. Para o histórico técnico da migração (SSE → polling, SQLite → PostgreSQL, Vercel), veja [Alterações](ALTERACOES.md).
 
+## 0. Status do deploy atual
+
+Deploy de produção realizado em **18/12/2026**:
+
+| Item | Valor |
+| --- | --- |
+| URL de produção | **https://cardapio-digital-nfc.vercel.app** |
+| Projeto Vercel | `israelsilva79-s-projects/cardapio-digital-nfc` (`prj_ftz7OiVSzXhOXhLtihx3haB91y0J`) |
+| Deployment de produção | `dpl_834rjmfaKBvGsrLcDxT73XKrwgth` (`cardapio-digital-jrh8y2y9t-israelsilva79-s-projects.vercel.app`) |
+| Projeto Supabase | `CardapioDigital` — ref `rphpidwnxtozzunwkynt`, região `sa-east-1` (São Paulo) |
+| Conexão do banco | Transaction pooler: `aws-0-sa-east-1.pooler.supabase.com:6543/postgres` (usuário `postgres.rphpidwnxtozzunwkynt`) |
+| Variáveis na Vercel | `DATABASE_URL` em Production/Preview (Sensitive) e Development |
+| Variável local | `.env.local` (ignorado pelo Git, permissão `600`) |
+| Schema/seed | Criados automaticamente na primeira conexão; 5 categorias, 12 itens, 6 mesas e configurações padrão |
+| Estado dos dados após validação | Limpo para o seed inicial: 0 pedidos, 0 chamados, 0 feedback; sequência `order_number_seq` em 101 (próximo pedido = 101) |
+| Deploy | `vercel --prod --yes` a partir deste repositório (o Git remoto usa o alias SSH `github-personal`, então o deploy automático por push não foi vinculado) |
+
+Validações executadas em produção em 18/12/2026:
+
+- `GET /api/health` → `200`, `{"ok":true,"driver":"postgres",...}`, `Cache-Control: no-store`.
+- `GET /` (`200`), `/mesa/05` (`200`), `/painel` (`200`), `/admin` (`200`), assets CSS/JS (`200`, MIME corretos).
+- `GET /api/events` → `410` (SSE desativado, polling em uso).
+- Leituras: `/api/menu`, `/api/orders?status=all`, `/api/service-calls?status=pending`, `/api/tables/overview`, `/api/metrics`, `/api/tables/05/tab` → `200`.
+- Fluxo completo via API em produção: pausa/reabertura do estabelecimento (`409` ao pedir pausado), pedido #101 com modificadores/observações/alergia e totais calculados no servidor, transição de status, chamado de garçom + resolução, pedido de conta com divisão, fechamento de mesa, feedback + métricas, CRUD de item com disponibilidade e CRUD de mesa, restauração das configurações e query string no rewrite da API (`?status=delivered&table=05`). Todos passaram (`PRODUCTION_FLOW_OK`).
+- Após o teste funcional, as tabelas transacionais foram limpas e a sequência reiniciada para 101; o cardápio/seed foi conferido novamente (12 itens, 6 mesas, métricas zeradas).
+- `npm test` local: **14/14** testes passando.
+
+> Para publicar novas alterações de código: `vercel --prod --yes` (ou configure a integração GitHub no dashboard e use `git push`).
+
 ## 1. Visão do deploy
 
 ```text
@@ -211,7 +240,7 @@ Substitua `<APP_URL>` pela URL de produção (ex.: `https://cardapio-digital-nfc
 | --- | --- |
 | `500` `DATABASE_URL não configurada nas variáveis de ambiente da Vercel` | Variável ausente no ambiente certo (Production/Preview) ou deploy anterior à configuração. Cadastre e rode `vercel --prod` novamente. |
 | `/api/health` retorna `"driver": "sqlite"` em produção | Não deve ocorrer com `api/index.js` (que exige `DATABASE_URL`). Verifique se está acessando o deploy correto e se a URL da API chega à função. |
-| Erro de SSL/TLS ao conectar no Supabase | Use `?sslmode=require` na URI e a porta `6543` (Transaction pooler). O adaptador aceita certificado remoto sem validação estrita para ambientes serverless. |
+| Erro `self-signed certificate in certificate chain` ao conectar no Supabase | O `pg` atual trata `sslmode=require` da URI como verificação estrita. `src/db.js` já remove o `sslmode` da URI e configura `ssl: { rejectUnauthorized: false }` explicitamente no Pool para hosts remotos. Se alterar a conexão, mantenha esse tratamento. |
 | `too many connections` / conexões esgotadas | Verifique se a URI usa o **Transaction pooler** (`:6543`), não a conexão direta (`:5432`). O pool da função usa no máximo 5 conexões por instância. |
 | `prepared statement ... already exists` | O Transaction pooler não suporta prepared statements nomeados; o projeto usa `pg` com queries parametrizadas sem nome (compatível). Evite adicionar `name` em `client.query`. |
 | `404` em `/api/...` | Confirme que `api/index.js` e `vercel.json` estão no deploy e que o rewrite `/api/:path*` → `/api?__path=:path*` está ativo. Teste `/api/health`. |
