@@ -111,6 +111,8 @@ DATABASE_URL="postgresql://postgres.<ref>:<senha>@aws-0-sa-east-1.pooler.supabas
    - abrir `/painel`, `/mesa/05` e testar um pedido completo.
 
 > **Importante:** a função `api/index.js` exige `DATABASE_URL`. Sem essa variável na Vercel, a API responde `500` com mensagem explícita — SQLite local não é usado em produção porque o filesystem serverless é efêmero/somente leitura.
+>
+> Guia completo, incluindo criação do projeto Supabase, validação em produção, domínio próprio, rollback e solução de problemas: [docs/DEPLOY.md](docs/DEPLOY.md). Histórico técnico das mudanças: [docs/ALTERACOES.md](docs/ALTERACOES.md).
 
 ## Scripts
 
@@ -144,6 +146,8 @@ DATABASE_URL="postgresql://postgres.<ref>:<senha>@aws-0-sa-east-1.pooler.supabas
 
 ## Documentação
 
+- [Deploy: Vercel + Supabase](docs/DEPLOY.md) — guia passo a passo de criação do Supabase, configuração de `DATABASE_URL`, deploy CLI/GitHub, validação, rollback e troubleshooting.
+- [Alterações](docs/ALTERACOES.md) — changelog técnico da migração (SQLite → PostgreSQL, SSE → polling, Vercel, testes e arquivos).
 - [Arquitetura](docs/ARQUITETURA.md) — visão geral, Vercel + Supabase, componentes, polling e front-end.
 - [API HTTP](docs/API.md) — todos os endpoints, payloads, respostas, códigos de erro e endpoints de polling.
 - [Banco de dados](docs/BANCO-DE-DADOS.md) — PostgreSQL (Supabase), SQLite local, schema, relacionamentos, seed e sequência de pedidos.
@@ -157,7 +161,7 @@ DATABASE_URL="postgresql://postgres.<ref>:<senha>@aws-0-sa-east-1.pooler.supabas
 ├── api/
 │   └── index.js              # Entrada serverless da Vercel; restaura rota original e usa createApp
 ├── data/                     # Banco SQLite local criado em tempo de execução (ignorado no git)
-├── docs/                     # Documentação do projeto
+├── docs/                     # Documentação do projeto (DEPLOY.md, ALTERACOES.md, ARQUITETURA.md, API.md...)
 ├── public/                   # Estáticos servidos pela Vercel (outputDirectory) e pelo Node local
 │   ├── index.html            # App do cliente
 │   ├── admin.html            # Painel administrativo
