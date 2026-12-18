@@ -2,6 +2,8 @@
 
 Guia operacional completo para publicar o Cardápio Digital NFC em produção. Para o histórico técnico da migração (SSE → polling, SQLite → PostgreSQL, Vercel), veja [Alterações](ALTERACOES.md).
 
+> **Vai fazer uma alteração agora?** Consulte o passo a passo prático [Desenvolvimento local → homologação → produção](FLUXO-DEV-HOMO-PROD.md), com comandos copiáveis, checklist de validação e erros comuns.
+
 ## 0. Status atual (produção e homologação)
 
 **Produção** — deploy realizado em **18/12/2026**:
@@ -54,7 +56,7 @@ Validações executadas em homologação em 18/12/2026:
 
 ## 0.1 Fluxo obrigatório: homologação (`homo`) → produção (`main`)
 
-Nenhuma alteração vai direto para produção. O ciclo é sempre:
+Nenhuma alteração vai direto para produção. O ciclo é sempre: **local (`homo`) → homologação → validação → produção (`main`)**. Para o passo a passo copiável do dia a dia (incluindo como rodar local sem tocar no banco de produção), consulte [FLUXO-DEV-HOMO-PROD.md](FLUXO-DEV-HOMO-PROD.md).
 
 1. Atualize a branch de homologação:
    ```bash
